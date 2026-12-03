@@ -10,6 +10,8 @@ Design goals:
 """
 from __future__ import annotations
 
+from xiaoxia.web.public_urls import gallery_url
+
 import base64
 import os
 import uuid
@@ -84,8 +86,7 @@ def _write_gallery_image(app: Any, image_bytes: bytes) -> str:
     path = os.path.join(output_dir, filename)
     with open(path, "wb") as f:
         f.write(image_bytes)
-    base = _clean(os.environ.get("XIAOXIA_PUBLIC_BASE_URL")) or "https://xiaoxia0320.zeabur.app"
-    return f"{base.rstrip('/')}/gallery/{filename}"
+    return gallery_url(filename)
 
 
 async def generate_sunburst_repair(

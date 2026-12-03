@@ -16,6 +16,8 @@ There is no second confirmation.
 """
 from __future__ import annotations
 
+from xiaoxia.web.public_urls import gallery_url
+
 import hashlib
 import json
 import os
@@ -46,8 +48,7 @@ def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
 
 
 def _public_url(filename: str) -> str:
-    base = (os.environ.get("XIAOXIA_PUBLIC_BASE_URL") or "https://xiaoxia0320.zeabur.app").rstrip("/")
-    return f"{base}/gallery/{filename}"
+    return gallery_url(filename)
 
 
 async def _source_image_bytes(app: Any, context: Dict[str, Any]) -> bytes:

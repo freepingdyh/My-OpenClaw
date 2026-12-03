@@ -10,6 +10,8 @@ Qwen prompt. Existing H3 remains untouched.
 """
 from __future__ import annotations
 
+from xiaoxia.web.public_urls import gallery_url
+
 import io
 import os
 import uuid
@@ -106,8 +108,7 @@ Do not alter garment coverage, garment shape, fit, material, color, accessories,
 
 
 def _public_url(filename: str) -> str:
-    base = (os.environ.get("XIAOXIA_PUBLIC_BASE_URL") or "https://xiaoxia0320.zeabur.app").rstrip("/")
-    return f"{base}/gallery/{filename}"
+    return gallery_url(filename)
 
 
 def _is_nude_beauty_source(context: Dict[str, Any]) -> bool:

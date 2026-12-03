@@ -10,6 +10,8 @@ The H3 request is visual-only plus natural ambience:
 """
 from __future__ import annotations
 
+from xiaoxia.web.public_urls import gallery_url
+
 import os
 from typing import Any, Dict
 
@@ -85,7 +87,7 @@ async def _generate_h3_visual_then_sulafat(app: Any, context: Dict[str, Any]) ->
             mixed = await voiceover_mode._mix_voiceover(path, voice_path, cfg["duration"])
             final_path = mixed
             final_filename = os.path.basename(mixed)
-            final_public = f"https://xiaoxia0320.zeabur.app/gallery/{final_filename}"
+            final_public = gallery_url(final_filename)
             used_voice = True
             voice_mode = "voiceover_sulafat_postmix"
             print("🎙️ [H3_SULAFAT_POSTMIX_OK] narration_was_not_sent_to_h3=true")

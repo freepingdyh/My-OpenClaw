@@ -15,6 +15,8 @@ personality/runtime so future special H3 can reuse the same decision layer.
 """
 from __future__ import annotations
 
+from xiaoxia.web.public_urls import gallery_url
+
 import asyncio
 import io
 import json
@@ -452,8 +454,7 @@ recent dialogue:
 
 
 def _public_url(filename: str) -> str:
-    base = (os.environ.get("XIAOXIA_PUBLIC_BASE_URL") or "https://xiaoxia0320.zeabur.app").rstrip("/")
-    return f"{base}/gallery/{filename}"
+    return gallery_url(filename)
 
 
 def _persist_result(app: Any, source: Dict[str, Any], filename: str, blob: bytes, plan: Dict[str, str]) -> Dict[str, Any]:

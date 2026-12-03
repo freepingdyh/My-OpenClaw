@@ -7,6 +7,8 @@ the original photo/diary/calendar message.
 """
 from __future__ import annotations
 
+from xiaoxia.web.public_urls import gallery_url, normalize_gallery_urls
+
 import asyncio
 import json
 import os
@@ -152,7 +154,7 @@ def _find_fastapi_app(app_module: Any) -> Optional[FastAPI]:
 def _load_records_sync() -> list[Dict[str, Any]]:
     try:
         with open(_ARCHIVE_FILE, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
+            data = normalize_gallery_urls(json.load(fh))
         return data if isinstance(data, list) else []
     except Exception:
         return []
@@ -201,7 +203,7 @@ async def _persist_video_file(app: Any, result: Dict[str, Any]) -> tuple[str, st
                     raise RuntimeError(f"H3_ARCHIVE_DOWNLOAD_HTTP_{resp.status}")
                 async with aiofiles.open(target, "wb") as fh:
                     await fh.write(await resp.read())
-    public = f"https://xiaoxia0320.zeabur.app/gallery/{filename}"
+    public = gallery_url(filename)
     return target, public
 
 

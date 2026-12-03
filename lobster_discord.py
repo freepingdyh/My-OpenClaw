@@ -551,6 +551,7 @@ import shutil
 from datetime import datetime, time, timezone, timedelta
 from pathlib import Path
 from urllib.parse import urlparse, quote
+from xiaoxia.web.public_urls import gallery_url, normalize_gallery_urls, public_base_url, public_domain
 import base64  # 🌟 補上這個，用來將加密代碼轉回圖片
 
 import discord
@@ -5197,7 +5198,7 @@ def load_diary_override():
     if os.path.exists(DIARY_OVERRIDE_PATH):
         try:
             with open(DIARY_OVERRIDE_PATH, "r", encoding="utf-8") as f:
-                return json.load(f)
+                return normalize_gallery_urls(json.load(f))
         except: pass
     return {}
 
@@ -5882,7 +5883,7 @@ def load_xiaoxia_activity_catalog():
 
 
 def load_xiaoxia_autonomy_state():
-    data = _load_json_file_or_default(XIAOXIA_AUTONOMY_STATE_PATH, {})
+    data = normalize_gallery_urls(_load_json_file_or_default(XIAOXIA_AUTONOMY_STATE_PATH, {}))
     base = _default_xiaoxia_autonomy_state()
     if isinstance(data, dict):
         base.update(data)
@@ -5958,7 +5959,7 @@ def xiaoxia_autonomy_context_for_prompt(now_dt=None):
 # ==========================================
 
 def load_xiaoxia_autonomy_episode_log():
-    data = _load_json_file_or_default(XIAOXIA_AUTONOMY_EPISODE_LOG_PATH, [])
+    data = normalize_gallery_urls(_load_json_file_or_default(XIAOXIA_AUTONOMY_EPISODE_LOG_PATH, []))
     return data if isinstance(data, list) else []
 
 
@@ -5970,7 +5971,7 @@ def save_xiaoxia_autonomy_episode_log(rows):
 
 
 def load_xiaoxia_autonomy_threads():
-    data = _load_json_file_or_default(XIAOXIA_AUTONOMY_THREADS_PATH, {})
+    data = normalize_gallery_urls(_load_json_file_or_default(XIAOXIA_AUTONOMY_THREADS_PATH, {}))
     return data if isinstance(data, dict) else {}
 
 
@@ -8260,7 +8261,7 @@ def _replace_photo_db_record(old_url, new_payload, diary_date=None):
     """
     db = load_memory()
     matched = False
-    old_url = str(old_url or "")
+    old_url = normalize_gallery_urls(str(old_url or ""))
     for index, item in enumerate(db):
         same_url = old_url and old_url in {
             str(item.get("local_url", "")),
@@ -8304,7 +8305,7 @@ def replace_completed_diary_image(target_date, new_url, description="", old_url_
         return False, None
 
     with open(DIARY_DATA_PATH, "r", encoding="utf-8") as f:
-        diary_db = json.load(f)
+        diary_db = normalize_gallery_urls(json.load(f))
 
     target_entry = None
     for entry in diary_db:
@@ -9441,7 +9442,7 @@ state = {
 def load_memory():
     if not os.path.exists(DATA_PATH): return []
     with open(DATA_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)
+        return normalize_gallery_urls(json.load(f))
 
 def save_memory(db):
     with open(DATA_PATH, "w", encoding="utf-8") as f:
@@ -9467,7 +9468,7 @@ def load_state():
     data = {}
     if os.path.exists(STATE_DATA_PATH):
         with open(STATE_DATA_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
+            data = normalize_gallery_urls(json.load(f))
     base = _default_app_state()
     if isinstance(data, dict):
         base.update(data)
@@ -10814,7 +10815,7 @@ def load_wardrobe():
         return []
     try:
         with open(WARDROBE_DATA_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
+            data = normalize_gallery_urls(json.load(f))
         return data if isinstance(data, list) else []
     except Exception:
         return []
@@ -14439,7 +14440,7 @@ def save_diary_entry(content, target_date=None):
         diary_db = []
         if os.path.exists(DIARY_DATA_PATH):
             with open(DIARY_DATA_PATH, "r", encoding="utf-8") as f:
-                diary_db = json.load(f)
+                diary_db = normalize_gallery_urls(json.load(f))
         
         found = False
         for entry in diary_db:
@@ -15240,7 +15241,7 @@ class FateCosplayGenerateView(discord.ui.View):
             )
             state["daily_gen_count"] += 1
             local_filename = await save_to_vault(generated_image_url)
-            local_url = f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}" if local_filename else generated_image_url
+            local_url = gallery_url(local_filename) if local_filename else generated_image_url
             local_path = os.path.join(OUTPUT_DIR, local_filename) if local_filename else None
             scene_title = f"命運牌 Cosplay｜{role.get('name', '神秘角色')}"
             scene_summary = visual.get("composition", "命運牌 Cosplay")
@@ -15584,11 +15585,11 @@ async def get_photos(): return load_memory()#[:30]
 async def get_diary():
     if os.path.exists(DIARY_DATA_PATH):
         with open(DIARY_DATA_PATH, "r", encoding="utf-8") as f:
-            return json.load(f)
+            return normalize_gallery_urls(json.load(f))
     return []
 
 @api_app.get("/status")
-async def get_status(): return {"status": "Dual-Core Vault Online", "domain": "xiaoxia0320.zeabur.app"}
+async def get_status(): return {"status": "Dual-Core Vault Online", "domain": public_domain()}
 
 @api_app.get("/api/music")
 async def get_music():
@@ -19500,7 +19501,7 @@ async def _download_and_sanitize_danbooru_image(url, *, post_id=None):
         raise
     except Exception as exc:
         raise RuntimeError(f"DANBOORU_IMAGE_DECODE_FAILED:{type(exc).__name__}") from exc
-    return path, f"https://xiaoxia0320.zeabur.app/gallery/{filename}"
+    return path, gallery_url(filename)
 
 
 async def _verify_danbooru_candidate_with_vision(
@@ -19939,7 +19940,7 @@ def _save_generated_bytes_to_output(raw, *, prefix="nano_cosplay_ref", mime_type
     path = os.path.join(OUTPUT_DIR, filename)
     with open(path, "wb") as f:
         f.write(raw)
-    return path, f"https://xiaoxia0320.zeabur.app/gallery/{filename}"
+    return path, gallery_url(filename)
 
 
 async def _analyze_cosplay_clothing_reference_image(local_path, *, title_hint=""):
@@ -20242,7 +20243,7 @@ async def cosplay(ctx, *, mode: str = "auto"):
 
         # 5. 存入 Zeabur 金庫與發送
         local_filename = await save_to_vault(generated_image_url)
-        local_url = f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}" if local_filename else generated_image_url
+        local_url = gallery_url(local_filename) if local_filename else generated_image_url
 
         payload = {
             "id": str(uuid.uuid4()),
@@ -22319,7 +22320,7 @@ async def _prepare_wardrobe_image_from_attachment(attachment, remove_person=Fals
             local_filename = await save_to_vault(generated_url)
             if local_filename:
                 final_path = os.path.join(OUTPUT_DIR, local_filename)
-                final_url = f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}"
+                final_url = gallery_url(local_filename)
             else:
                 # 保底：save_to_vault 若失敗，不要把 final_path 設成 None，改為自行下載。
                 final_path, final_url = await _download_url_to_output(generated_url, prefix="wardrobe_clean")
@@ -22332,7 +22333,7 @@ async def _prepare_wardrobe_image_from_attachment(attachment, remove_person=Fals
         target_path = os.path.join(OUTPUT_DIR, filename)
         shutil.copy2(source_path, target_path)
         final_path = target_path
-        final_url = f"https://xiaoxia0320.zeabur.app/gallery/{filename}"
+        final_url = gallery_url(filename)
 
     if not final_path or not os.path.exists(str(final_path)):
         raise RuntimeError(f"衣櫃整理後沒有可用圖片檔：path={final_path}")
@@ -22827,7 +22828,7 @@ class WardrobePendingConfirmView(discord.ui.View):
                 raise RuntimeError(str(generated_url))
             local_filename = await save_to_vault(generated_url)
             local_path = os.path.join(OUTPUT_DIR, local_filename) if local_filename else None
-            local_url = f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}" if local_filename else generated_url
+            local_url = gallery_url(local_filename) if local_filename else generated_url
             self.pending_payload["reference_path"] = local_path
             self.pending_payload["reference_url"] = local_url
             preview_embed = _wardrobe_embed_for_item({
@@ -22871,7 +22872,7 @@ async def _handle_wardrobe_add_command(ctx, args, remove_person=False):
             local_filename = await save_to_vault(source_url)
             if local_filename:
                 reference_path = os.path.join(OUTPUT_DIR, local_filename)
-                reference_url = f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}"
+                reference_url = gallery_url(local_filename)
             else:
                 raise RuntimeError("WARDROBE_DIRECT_LOCAL_SAVE_FAILED：無法將 Discord 圖片轉存到 Zeabur。")
 
@@ -22905,7 +22906,7 @@ async def _handle_wardrobe_add_command(ctx, args, remove_person=False):
         local_filename = await save_to_vault(generated_url)
         if local_filename:
             reference_path = os.path.join(OUTPUT_DIR, local_filename)
-            reference_url = f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}"
+            reference_url = gallery_url(local_filename)
         else:
             reference_path = generated_url
             reference_url = generated_url
@@ -23025,7 +23026,7 @@ async def _handle_wardrobe_replace_image_command(ctx, args, remove_person=False)
             local_filename = await save_to_vault(generated_url)
             if local_filename:
                 reference_path = os.path.join(OUTPUT_DIR, local_filename)
-                reference_url = f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}"
+                reference_url = gallery_url(local_filename)
             else:
                 reference_path = generated_url
                 reference_url = generated_url
@@ -23034,7 +23035,7 @@ async def _handle_wardrobe_replace_image_command(ctx, args, remove_person=False)
             local_filename = await save_to_vault(source_url)
             if local_filename:
                 reference_path = os.path.join(OUTPUT_DIR, local_filename)
-                reference_url = f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}"
+                reference_url = gallery_url(local_filename)
             else:
                 raise RuntimeError("WARDROBE_REPLACE_LOCAL_SAVE_FAILED：無法將新圖片轉存到 Zeabur。")
             replace_mode = "直接換圖並轉存"
@@ -23209,7 +23210,7 @@ async def _download_url_to_output(image_url, prefix="wardrobe"):
         raise RuntimeError("下載圖片後沒有內容。")
     with open(path, "wb") as f:
         f.write(data)
-    return path, f"https://xiaoxia0320.zeabur.app/gallery/{filename}"
+    return path, gallery_url(filename)
 
 
 async def _seedream_download_remote_reference(url):
@@ -23303,7 +23304,7 @@ async def _localize_wardrobe_item_image(item):
     if ref and not ref.startswith("http") and os.path.exists(ref):
         filename = os.path.basename(ref)
         updated["reference_image_path"] = ref
-        updated["local_url"] = f"https://xiaoxia0320.zeabur.app/gallery/{filename}"
+        updated["local_url"] = gallery_url(filename)
         updated["image_storage"] = "zeabur_local"
         return True, updated, "local file exists"
 
@@ -23312,7 +23313,7 @@ async def _localize_wardrobe_item_image(item):
     if local_path and os.path.exists(local_path):
         filename = os.path.basename(local_path)
         updated["reference_image_path"] = local_path
-        updated["local_url"] = f"https://xiaoxia0320.zeabur.app/gallery/{filename}"
+        updated["local_url"] = gallery_url(filename)
         updated["image_storage"] = "zeabur_local"
         return True, updated, "gallery file exists"
 
@@ -23325,7 +23326,7 @@ async def _localize_wardrobe_item_image(item):
         if local_filename:
             local_ref = os.path.join(OUTPUT_DIR, local_filename)
             updated["reference_image_path"] = local_ref
-            updated["local_url"] = f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}"
+            updated["local_url"] = gallery_url(local_filename)
             updated["image_storage"] = "zeabur_localized_from_remote"
             updated["image_localized_at"] = datetime.now(TZ_TPE).strftime("%Y-%m-%d %H:%M:%S")
             updated["updated_at"] = datetime.now(TZ_TPE).strftime("%Y-%m-%d %H:%M:%S")
@@ -24172,7 +24173,7 @@ async def _repair_photo_context(context, repair_request, msg=None):
         raise RuntimeError(f"修圖失敗：{generated_image_url}")
 
     local_filename = await save_to_vault(generated_image_url)
-    local_url = f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}" if local_filename else generated_image_url
+    local_url = gallery_url(local_filename) if local_filename else generated_image_url
     local_path = os.path.join(OUTPUT_DIR, local_filename) if local_filename else None
 
     repaired = dict(context)
@@ -25132,7 +25133,7 @@ def _inherit_photo_lineage(source_context, target_context, action=""):
 
 
 def _find_photo_db_record(old_url="", diary_date=""):
-    old_url = str(old_url or "").strip()
+    old_url = normalize_gallery_urls(str(old_url or "").strip())
     diary_date = str(diary_date or "").strip()
     try:
         for item in load_memory():
@@ -25504,7 +25505,7 @@ async def _generate_photo_from_context(context, msg=None):
     )
     print(f"🌱 [PHOTO_SEEDREAM_RESULT_URL] {generated_image_url}")
     local_filename = await save_to_vault(generated_image_url)
-    local_url = f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}" if local_filename else generated_image_url
+    local_url = gallery_url(local_filename) if local_filename else generated_image_url
     local_path = os.path.join(OUTPUT_DIR, local_filename) if local_filename else None
     if local_path and os.path.exists(local_path):
         print(f"✅ [PHOTO_IMAGE_DOWNLOADED] local_path={local_path} size={os.path.getsize(local_path)}")
@@ -25596,7 +25597,7 @@ async def handle_photo_raw_command(message, user_input):
             _trace_stage(trace_context, "photo_raw_gates_skipped", data={"enabled":False,"reason":"PHOTO_ENABLE_GATE=off"})
             print("🧪 [PHOTO_RAW_GATES_SKIPPED] PHOTO_ENABLE_GATE=OFF")
         local_filename = await save_to_vault(generated_image_url)
-        local_url = f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}" if local_filename else generated_image_url
+        local_url = gallery_url(local_filename) if local_filename else generated_image_url
         context = {"mode":"photo_scene","source_mode":"photo_raw","scene_text":raw_prompt[:120],"scene_summary":"photo_raw playground 等價測試","outfit_summary":"依原始 prompt","mood_summary":"Seedream raw test","message":"大俠用 `/photo_raw` 直接測 Seedream，不經過 planner / 衣櫃 / 美感包裝。","image_url":generated_image_url,"local_url":local_url,"local_filename":local_filename,"local_path":os.path.join(OUTPUT_DIR, local_filename) if local_filename else None,"created_at":datetime.now(TZ_TPE).strftime("%Y-%m-%d %H:%M:%S"),"trace_id":trace_context.get("trace_id"),"final_level":"RAW","generation_level":"RAW"}
         trace_context["result_url"] = local_url
         _write_generation_trace("photo", trace_context)
@@ -26748,7 +26749,7 @@ def _today_diary_has_image(target_date):
         return False
     try:
         with open(DIARY_DATA_PATH, "r", encoding="utf-8") as f:
-            diary_db = json.load(f)
+            diary_db = normalize_gallery_urls(json.load(f))
         for entry in diary_db:
             if entry.get("date") == target_date and entry.get("is_replied", False):
                 return bool(_extract_diary_image_url_from_html(entry.get("content", "")))
@@ -26855,7 +26856,7 @@ class DiaryOverwriteConfirmView(discord.ui.View):
 
 
 def _photo_context_old_url(context):
-    return context.get("local_url") or context.get("image_url")
+    return normalize_gallery_urls(context.get("local_url") or context.get("image_url"))
 
 
 def _is_autonomy_context(context):
@@ -27516,7 +27517,7 @@ async def _create_cosplay_allure_fantasy_context(base_context, msg=None):
     )
     post_text = await write_cosplay_post_text(story, visual=visual, cosplay_state=cosplay_state)
     local_filename = await save_to_vault(generated_image_url)
-    local_url = f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}" if local_filename else generated_image_url
+    local_url = gallery_url(local_filename) if local_filename else generated_image_url
     try:
         state["daily_gen_count"] += 1
     except Exception:
@@ -27636,7 +27637,7 @@ async def _create_cosplay_context_for_reroll(mode="auto", msg=None, force_new_to
     )
     post_text = await write_cosplay_post_text(story, visual=visual, cosplay_state=cosplay_state)
     local_filename = await save_to_vault(generated_image_url)
-    local_url = f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}" if local_filename else generated_image_url
+    local_url = gallery_url(local_filename) if local_filename else generated_image_url
     candidate_for_history = dict(story.get("cosplay_topic_candidate") or {})
     if candidate_for_history:
         candidate_for_history.update({
@@ -28041,7 +28042,7 @@ async def _generate_photobook_more_edit_candidate(base_context, shot, status=Non
         raise RuntimeError(f"PHOTOBOOK_MORE_EDIT_NO_IMAGE：{result}")
     generated_url = images[0]["url"]
     local_filename = await save_to_vault(generated_url)
-    local_url = f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}" if local_filename else generated_url
+    local_url = gallery_url(local_filename) if local_filename else generated_url
     local_path = os.path.join(OUTPUT_DIR, local_filename) if local_filename else None
     candidate = dict(context)
     candidate.update({
@@ -28510,7 +28511,7 @@ async def _generate_seedream_v5_refine_from_v45(source_context):
         raise RuntimeError(f"V5_BG_UPGRADE_NO_IMAGE：v4.5 最終成圖沒有回傳圖片：{generated_image_url}")
 
     local_filename = await save_to_vault(generated_image_url)
-    local_url = f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}" if local_filename else generated_image_url
+    local_url = gallery_url(local_filename) if local_filename else generated_image_url
     local_path = os.path.join(OUTPUT_DIR, local_filename) if local_filename else None
 
     refined = dict(source_context)
@@ -28763,7 +28764,7 @@ async def _generate_with_existing_v5_background(source_context, *, mode="reroll"
         raise RuntimeError(f"V5_BG_REROLL_NO_IMAGE：v4.5 骰子取代沒有回傳圖片：{generated_image_url}")
 
     local_filename = await save_to_vault(generated_image_url)
-    local_url = f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}" if local_filename else generated_image_url
+    local_url = gallery_url(local_filename) if local_filename else generated_image_url
     local_path = os.path.join(OUTPUT_DIR, local_filename) if local_filename else None
 
     regenerated = dict(source_context)
@@ -29325,7 +29326,7 @@ async def _generate_gpt_image2_fallback(discord_image_url=None, base_filename="b
             image_bytes = base64.b64decode(img_data.b64_json)
             with open(filepath, "wb") as f:
                 f.write(image_bytes)
-            return f"https://xiaoxia0320.zeabur.app/gallery/{filename}"
+            return gallery_url(filename)
         return "gpt-image-2 fallback 無法取得圖片數據"
     finally:
         for f in files_to_close:
@@ -29900,7 +29901,7 @@ async def process_diary_reply(channel, target_date=None, retry_mode=False):
     if os.path.exists(DIARY_DATA_PATH):
         try:
             with open(DIARY_DATA_PATH, "r", encoding="utf-8") as f:
-                diary_db = json.load(f)
+                diary_db = normalize_gallery_urls(json.load(f))
         except Exception as e:
             if channel: await channel.send(f"⚠️ 日記檔案損毀: {e}")
             return
@@ -30548,7 +30549,7 @@ async def process_diary_reply(channel, target_date=None, retry_mode=False):
 
             if not custom_diary:
                 local_filename = await save_to_vault(up_img)
-                local_url = f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}" if local_filename else up_img
+                local_url = gallery_url(local_filename) if local_filename else up_img
 
             # 🔎 v1.5.38_R1：照片完成後，以 Vision 對照 Photo Selector 的 scene/action/outfit，給大俠一眼可讀的安心標籤。
             diary_photo_alignment = await evaluate_diary_photo_alignment(
@@ -30771,7 +30772,7 @@ def overwrite_diary_entry(content, target_date):
     try:
         if not os.path.exists(DIARY_DATA_PATH): return False
         with open(DIARY_DATA_PATH, "r", encoding="utf-8") as f:
-            diary_db = json.load(f)
+            diary_db = normalize_gallery_urls(json.load(f))
         
         for entry in diary_db:
             if entry.get("date") == target_date:
@@ -30827,7 +30828,7 @@ class DiaryButtonView(discord.ui.View):
         current_content = ""
         if os.path.exists(DIARY_DATA_PATH):
             with open(DIARY_DATA_PATH, "r", encoding="utf-8") as f:
-                diary_db = json.load(f)
+                diary_db = normalize_gallery_urls(json.load(f))
                 for entry in diary_db:
                     if entry.get("date") == target_date:
                         if entry.get("is_replied"):
@@ -30850,7 +30851,7 @@ async def diary_ui(ctx):
 @girlfriend_bot.event
 async def on_ready():
     print(f"🟢 [GIRLFRIEND_ON_READY_ENTER] version={LOBSTER_VERSION} user={girlfriend_bot.user}")
-    print(f'🌸 小俠 {girlfriend_bot.user} 已上線！網域：https://xiaoxia0320.zeabur.app')
+    print(f'🌸 小俠 {girlfriend_bot.user} 已上線！網域：{public_base_url()}')
     print("💗 /intimate 當下互動模式已載入：單獨輸入切換；同一則訊息後接正文也可直接啟用。")
     print("🧹 記憶欄位防護已載入：自動略過並清理缺少 text 的殘缺記憶。")
     try:
@@ -30945,7 +30946,7 @@ async def more(ctx):
         
         # 4. 存檔與發送
         local_filename = await save_to_vault(generated_image_url)
-        local_url = f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}" if local_filename else generated_image_url
+        local_url = gallery_url(local_filename) if local_filename else generated_image_url
         
         payload = {
             "id": str(uuid.uuid4()),
@@ -31754,7 +31755,7 @@ async def diary_delete(ctx, date_str: str = None):
         return
 
     with open(DIARY_DATA_PATH, "r", encoding="utf-8") as f:
-        diary_db = json.load(f)
+        diary_db = normalize_gallery_urls(json.load(f))
 
     if not diary_db:
         await ctx.send("❓ 大俠，我們的交換日記本目前是空的喔！")
@@ -32624,7 +32625,7 @@ async def on_raw_reaction_add(payload):
 
                 local_filename = await save_to_vault(generated_image_url)
                 local_url = (
-                    f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}"
+                    gallery_url(local_filename)
                     if local_filename else generated_image_url
                 )
 
@@ -32739,7 +32740,7 @@ async def on_raw_reaction_add(payload):
 
                 local_filename = await save_to_vault(generated_image_url)
                 local_url = (
-                    f"https://xiaoxia0320.zeabur.app/gallery/{local_filename}"
+                    gallery_url(local_filename)
                     if local_filename else generated_image_url
                 )
 
@@ -34708,8 +34709,8 @@ async def upload_project(ctx, *, description: str = "未命名企劃"):
         photo_entry = {
             "id": str(uuid.uuid4()),
             "publish_date": datetime.now(TZ_TPE).strftime("%Y-%m-%d %H:%M:%S"),
-            "image_url": f"https://xiaoxia0320.zeabur.app/gallery/{filename}",
-            "local_url": f"https://xiaoxia0320.zeabur.app/gallery/{filename}",
+            "image_url": gallery_url(filename),
+            "local_url": gallery_url(filename),
             "topic": f"【外部企劃】{description}",
             "event": "這是學長準備的特別企劃喔！",
             "composition": "",
@@ -34778,7 +34779,7 @@ async def upload_diary(ctx, *, args: str = ""):
         with open(save_path, "wb") as f:
             f.write(image_data)
 
-        local_url = f"https://xiaoxia0320.zeabur.app/gallery/{filename}"
+        local_url = gallery_url(filename)
 
         # 已完成的日記：直接取代原圖；尚未完成：保留為指定日期 override。
         replaced, old_url = replace_completed_diary_image(

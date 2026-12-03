@@ -8,6 +8,8 @@ an immediate rollback/reference path.
 """
 from __future__ import annotations
 
+from xiaoxia.web.public_urls import normalize_gallery_urls
+
 import json
 import math
 import os
@@ -34,7 +36,7 @@ def load_wardrobe():
         return []
     try:
         with open(app.WARDROBE_DATA_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
+            data = normalize_gallery_urls(json.load(f))
         return data if isinstance(data, list) else []
     except Exception:
         return []

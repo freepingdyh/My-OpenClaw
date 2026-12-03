@@ -2,6 +2,8 @@
 """Qwen Image 2.1 reference-scene mode for /photo."""
 from __future__ import annotations
 
+from xiaoxia.web.public_urls import gallery_url
+
 import io
 import json
 import os
@@ -419,7 +421,7 @@ async def generate_qwen_scene_from_prompt(
     local_path = os.path.join(app.OUTPUT_DIR, filename)
     with open(local_path, "wb") as fh:
         fh.write(blob)
-    local_url = f"https://xiaoxia0320.zeabur.app/gallery/{filename}"
+    local_url = gallery_url(filename)
 
     result = dict(source)
     inherit = getattr(app, "_inherit_photo_lineage", None)
@@ -539,7 +541,7 @@ async def _generate_qwen_scene(
     local_path = os.path.join(app.OUTPUT_DIR, filename)
     with open(local_path, "wb") as f:
         f.write(blob)
-    local_url = f"https://xiaoxia0320.zeabur.app/gallery/{filename}"
+    local_url = gallery_url(filename)
 
     reference_set = [
         _REF_FILES["body_full"],

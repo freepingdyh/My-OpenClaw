@@ -7,6 +7,8 @@ ownership for the photo action surface lives outside the monolith.
 """
 from __future__ import annotations
 
+from xiaoxia.web.public_urls import gallery_url
+
 import asyncio
 import os
 import traceback
@@ -470,7 +472,7 @@ async def _qwen_repair_context(
     local_path = os.path.join(app.OUTPUT_DIR, filename)
     with open(local_path, "wb") as f:
         f.write(blob)
-    local_url = f"https://xiaoxia0320.zeabur.app/gallery/{filename}"
+    local_url = gallery_url(filename)
 
     repaired = dict(context)
     repaired.update({

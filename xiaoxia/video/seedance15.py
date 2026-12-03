@@ -9,6 +9,8 @@ than redundantly redescribing Xiaoxia.
 """
 from __future__ import annotations
 
+from xiaoxia.web.public_urls import gallery_url
+
 import asyncio
 import os
 import uuid
@@ -138,7 +140,7 @@ async def _download_video(app: Any, url: str) -> Tuple[Optional[str], Optional[s
                 path = os.path.join(app.OUTPUT_DIR, filename)
                 async with aiofiles.open(path, "wb") as f:
                     await f.write(await resp.read())
-        public = f"https://xiaoxia0320.zeabur.app/gallery/{filename}"
+        public = gallery_url(filename)
         return path, filename, public
     except Exception as exc:
         print(f"⚠️ [SEEDANCE15_PERSIST_FAILED] {type(exc).__name__}: {exc}")

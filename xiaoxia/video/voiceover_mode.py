@@ -12,6 +12,8 @@ Default experience:
 """
 from __future__ import annotations
 
+from xiaoxia.web.public_urls import gallery_url
+
 import asyncio
 import os
 import shutil
@@ -255,7 +257,7 @@ async def generate_voiceover_video(app: Any, context: Dict[str, Any]) -> Dict[st
         base = await _render_h3(app, context, cfg, _ambient_prompt(app, context))
         mixed = await _mix_voiceover(base["local_path"], voice_path, cfg["duration"])
         final_name = os.path.basename(mixed)
-        final_public = f"https://xiaoxia0320.zeabur.app/gallery/{final_name}"
+        final_public = gallery_url(final_name)
         return {
             **base,
             "local_path": mixed,
