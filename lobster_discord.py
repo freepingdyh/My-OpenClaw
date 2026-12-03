@@ -20346,6 +20346,13 @@ suno_tasks = {}
 
 # 🌟 增加 custom_style 參數，若沒傳入則走隨機保底
 async def generate_suno_music(lyrics, title, custom_style=None):
+    callback_url = os.environ.get("SUNO_CALLBACK_URL", "").strip()
+    if not callback_url:
+        raise RuntimeError("SUNO_CALLBACK_URL is not configured")
+    parsed_callback = urlparse(callback_url)
+    if parsed_callback.scheme != "https" or not parsed_callback.hostname:
+        raise RuntimeError("SUNO_CALLBACK_URL must be an absolute HTTPS URL")
+
     url = "https://api.sunoapi.org/api/v1/generate"
     headers = {
         "Authorization": f"Bearer {os.environ.get('SUNO_API_KEY')}",
@@ -20370,7 +20377,7 @@ async def generate_suno_music(lyrics, title, custom_style=None):
         "customMode": True,
         "instrumental": False,
         "model": "V5", 
-        "callBackUrl": "https://xiaoxia0320.zeabur.app/api/suno/callback",
+        "callBackUrl": callback_url,
         "prompt": lyrics,
         "style": final_style,
         "title": title[:100]
