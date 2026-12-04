@@ -138,17 +138,10 @@ def install_chat_provider(app):
 
     async def manage(interaction, action):
         nonlocal active_provider
-        # Use the existing private-command authorization, fail closed.
-        from types import SimpleNamespace
-        ctx = SimpleNamespace(author=interaction.user, guild=interaction.guild,
-                              channel=interaction.channel, bot=bot,
-                              message=SimpleNamespace(author=interaction.user,
-                                                      guild=interaction.guild,
-                                                      channel=interaction.channel))
-        try:
-            authorized = app.private_command_authorized(ctx)
-        except Exception:
-            authorized = False
+        # Provider selection is owner-only, independent of the chat channel.
+        # It changes the shared chat provider, so never allow an unset owner ID.
+        owner_id = getattr(app, "OWNER_DISCORD_USER_ID", 0)
+        authorized = bool(owner_id) and interaction.user.id == owner_id
         if not authorized:
             await interaction.response.send_message("無權使用此指令。", ephemeral=True)
             return
