@@ -51,9 +51,37 @@ def _public_url(filename: str) -> str:
     return gallery_url(filename)
 
 
+def _selected_image_attachment(message: Any) -> Dict[str, str]:
+    """Bind video input to the image on the message whose H3 button was clicked."""
+    attachments = []
+    for attachment in getattr(message, "attachments", ()) or ():
+        name = str(getattr(attachment, "filename", "") or "")
+        content_type = str(getattr(attachment, "content_type", "") or "")
+        url = str(getattr(attachment, "url", "") or "")
+        if url.startswith("https://") and (
+            content_type.startswith("image/") or Path(name).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
+        ):
+            attachments.append({"filename": name, "url": url})
+    return attachments[0] if len(attachments) == 1 else {}
+
+
 async def _source_image_bytes(app: Any, context: Dict[str, Any]) -> bytes:
     ctx = context or {}
     local_path = str(ctx.get("local_path") or "").strip()
+    selected = ctx.get("_h3_selected_attachment") or {}
+    if selected:
+        # Only the selected message's image is authoritative. Never fall back
+        # to a different image if the selected attachment cannot be read.
+        name = str(selected.get("filename") or "")
+        if name and local_path and Path(local_path).name == name and os.path.isfile(local_path):
+            return Path(local_path).read_bytes()
+        timeout = aiohttp.ClientTimeout(total=90)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(selected["url"]) as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"H3_RUNPOD_SELECTED_IMAGE_HTTP_{resp.status}")
+                return await resp.read()
+
     if local_path and os.path.isfile(local_path):
         return Path(local_path).read_bytes()
 
@@ -197,6 +225,7 @@ async def _generate_runpod(app: Any, context: Dict[str, Any]) -> Dict[str, Any]:
         "h3_backend": "open_weights_comfyui",
         "checkpoint_family": "FL2VA",
         "source_image_sha256": hashlib.sha256(image_bytes).hexdigest(),
+        "source_attachment_filename": (context.get("_h3_selected_attachment") or {}).get("filename"),
         "scene_inheritance": _is_scene_inheritance(context),
         "solo_subject_lock": True,
         "prompt": prompt,
@@ -271,7 +300,7 @@ async def _generate_runpod(app: Any, context: Dict[str, Any]) -> Dict[str, Any]:
         raise
 
 
-async def _render_selected(app: Any, view: Any, interaction: discord.Interaction, provider: str) -> None:
+async def _render_selected(app: Any, view: Any, interaction: discord.Interaction, provider: str, selected_attachment: Dict[str, str] | None = None) -> None:
     message_id = getattr(getattr(interaction, "message", None), "id", None)
     job_key = ("h3-provider", message_id or id(view))
     if job_key in h3._ACTIVE_JOBS:
@@ -295,6 +324,8 @@ async def _render_selected(app: Any, view: Any, interaction: discord.Interaction
             print(f"⚠️ [H3_RUNPOD_ACK_FAILED] {type(ack_exc).__name__}: {ack_exc}")
 
     context = dict(getattr(view, "context", {}) or {})
+    if selected_attachment and provider in {"runpod", "auto"}:
+        context["_h3_selected_attachment"] = dict(selected_attachment)
 
     try:
         if provider == "fal":
@@ -327,6 +358,7 @@ async def _render_selected(app: Any, view: Any, interaction: discord.Interaction
 
         context["h3_provider_requested"] = provider
         context["h3_provider_final"] = result.get("provider_final")
+        context.pop("_h3_selected_attachment", None)
         view.context.update(context)
 
         # RunPod cold-start jobs routinely outlive Discord interaction webhooks.
@@ -364,22 +396,23 @@ async def _render_selected(app: Any, view: Any, interaction: discord.Interaction
 
 
 class _ProviderButton(discord.ui.Button):
-    def __init__(self, app: Any, owner_view: Any, provider: str, label: str, style: discord.ButtonStyle):
+    def __init__(self, app: Any, owner_view: Any, provider: str, label: str, style: discord.ButtonStyle, selected_attachment: Dict[str, str] | None = None):
         super().__init__(label=label, style=style)
         self._app = app
         self._owner_view = owner_view
         self._provider = provider
+        self._selected_attachment = dict(selected_attachment or {})
 
     async def callback(self, interaction: discord.Interaction):
-        await _render_selected(self._app, self._owner_view, interaction, self._provider)
+        await _render_selected(self._app, self._owner_view, interaction, self._provider, self._selected_attachment)
 
 
 class H3ProviderChoiceView(discord.ui.View):
-    def __init__(self, app: Any, owner_view: Any):
+    def __init__(self, app: Any, owner_view: Any, selected_attachment: Dict[str, str] | None = None):
         super().__init__(timeout=180)
         self.add_item(_ProviderButton(app, owner_view, "fal", "fal.ai", discord.ButtonStyle.secondary))
-        self.add_item(_ProviderButton(app, owner_view, "runpod", "RunPod", discord.ButtonStyle.primary))
-        self.add_item(_ProviderButton(app, owner_view, "auto", "自動", discord.ButtonStyle.success))
+        self.add_item(_ProviderButton(app, owner_view, "runpod", "RunPod", discord.ButtonStyle.primary, selected_attachment))
+        self.add_item(_ProviderButton(app, owner_view, "auto", "自動", discord.ButtonStyle.success, selected_attachment))
 
 
 async def _provider_choice_callback(button: Any, interaction: discord.Interaction) -> None:
@@ -406,7 +439,7 @@ async def _provider_choice_callback(button: Any, interaction: discord.Interactio
         "• **fal.ai**：只使用 fal.ai\n"
         "• **RunPod**：只使用開放權重 H3\n"
         "• **自動**：先 fal.ai，失敗後直接改 RunPod，不再詢問",
-        view=H3ProviderChoiceView(app, owner_view),
+        view=H3ProviderChoiceView(app, owner_view, _selected_image_attachment(getattr(interaction, "message", None))),
         ephemeral=True,
     )
 
