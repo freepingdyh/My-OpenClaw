@@ -8329,7 +8329,8 @@ def replace_completed_diary_image(target_date, new_url, description="", old_url_
         else:
             raise RuntimeError("找到已完成日記，但無法定位其中的小俠照片欄位。")
 
-    target_entry["content"] = new_content
+    target_entry["content"] = new_content.replace("<p class='xiaoxia-diary-photo-pending'>照片未能生成，文字日記已完整保存。</p>", "", 1)
+    target_entry["diary_photo_status"] = "completed"
     target_entry["image_replaced_at"] = datetime.now(TZ_TPE).strftime("%Y-%m-%d %H:%M:%S")
     if description:
         target_entry["image_replacement_note"] = description
@@ -8342,7 +8343,7 @@ def replace_completed_diary_image(target_date, new_url, description="", old_url_
     # v1.11.18: replacing the image is NOT permission to replace the diary narrative.
     # Recover the canonical DB record first, then change only image/composition facts.
     previous = _find_photo_db_record(old_url, diary_date=target_date)
-    previous_text = _canonical_photo_original_text(previous, type_override="diary") if previous else ""
+    previous_text = _canonical_photo_original_text(previous, type_override="diary") if previous else str(target_entry.get("diary_reply_text") or "")
     previous_event = str((previous or {}).get("lineage_event") or (previous or {}).get("event") or "").strip()
     payload = {
         "id": str((previous or {}).get("id") or uuid.uuid4()),
@@ -30134,98 +30135,118 @@ async def process_diary_reply(channel, target_date=None, retry_mode=False):
             }}
             """
             
-            print(f"💡 正在處理 {entry_date} 的雙向日記...")
-            response = await gemini_client.aio.models.generate_content(
-                model=XIAOXIA_GEMINI_MODEL,
-                contents=eval_prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    safety_settings=[
-                        types.SafetySetting(category="HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold="BLOCK_NONE"),
-                        types.SafetySetting(category="HARM_CATEGORY_HATE_SPEECH", threshold="BLOCK_NONE"),
-                        types.SafetySetting(category="HARM_CATEGORY_HARASSMENT", threshold="BLOCK_NONE"),
-                        types.SafetySetting(category="HARM_CATEGORY_DANGEROUS_CONTENT", threshold="BLOCK_NONE")
-                    ]
+            saved_draft = entry.get("reply_draft")
+            if isinstance(saved_draft, dict) and saved_draft.get("reply_to_daxia"):
+                result = dict(saved_draft)
+                print(f"📝 [DIARY_DRAFT_REUSED] date={entry_date}")
+            else:
+                print(f"💡 正在處理 {entry_date} 的雙向日記...")
+                response = await gemini_client.aio.models.generate_content(
+                    model=XIAOXIA_GEMINI_MODEL,
+                    contents=eval_prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        safety_settings=[
+                            types.SafetySetting(category="HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold="BLOCK_NONE"),
+                            types.SafetySetting(category="HARM_CATEGORY_HATE_SPEECH", threshold="BLOCK_NONE"),
+                            types.SafetySetting(category="HARM_CATEGORY_HARASSMENT", threshold="BLOCK_NONE"),
+                            types.SafetySetting(category="HARM_CATEGORY_DANGEROUS_CONTENT", threshold="BLOCK_NONE")
+                        ]
+                    )
                 )
-            )
             
-            clean_text = response.text.replace(md_json_tag, "").replace(md_end_tag, "").strip()
+                clean_text = response.text.replace(md_json_tag, "").replace(md_end_tag, "").strip()
             
-            try:
-                result = json.loads(clean_text, strict=False)
-                if "reply_to_daxia" not in result: raise ValueError("JSON 缺少 reply_to_daxia 欄位")
-            except Exception as e:
-                print(f"⚠️ Gemini JSON 異常 ({e})，啟動保底救援！")
-                result = {
-                    "affection_plus": 1, "extracted_preferences": [],
-                    "reply_to_daxia": "大俠，小俠讀日記時恍神了... 但我會一直在這裡陪你喔。",
-                    "xiaoxia_daily_scene": "傍晚我坐在餐桌旁，把手寫筆記攤開，杯緣還留著一點溫茶的霧氣。",
-                    "inner_monologue": "我沒有一直重播今天的聊天，只是在安靜下來時，忽然很想把想念折進紙頁裡。",
-                    "xiaoxia_diary": "傍晚我在餐桌旁整理筆記，杯緣還留著一點溫茶的霧氣。那時我沒有一直重播聊天，只是忽然很想把想念折進紙頁裡。",
-                    "spiciness": "B", 
-                    "scenario": "傍晚在餐桌旁整理今日的手寫筆記，稍微停筆想念大俠",
-                    "scenario_tw": "穿著輕盈的居家洋裝，坐在餐桌旁整理筆記，目光落在紙頁上，神情溫柔而若有所思",
-                }
+                try:
+                    result = json.loads(clean_text, strict=False)
+                    if "reply_to_daxia" not in result: raise ValueError("JSON 缺少 reply_to_daxia 欄位")
+                except Exception as e:
+                    print(f"⚠️ Gemini JSON 異常 ({e})，啟動保底救援！")
+                    result = {
+                        "affection_plus": 1, "extracted_preferences": [],
+                        "reply_to_daxia": "大俠，小俠讀日記時恍神了... 但我會一直在這裡陪你喔。",
+                        "xiaoxia_daily_scene": "傍晚我坐在餐桌旁，把手寫筆記攤開，杯緣還留著一點溫茶的霧氣。",
+                        "inner_monologue": "我沒有一直重播今天的聊天，只是在安靜下來時，忽然很想把想念折進紙頁裡。",
+                        "xiaoxia_diary": "傍晚我在餐桌旁整理筆記，杯緣還留著一點溫茶的霧氣。那時我沒有一直重播聊天，只是忽然很想把想念折進紙頁裡。",
+                        "spiciness": "B", 
+                        "scenario": "傍晚在餐桌旁整理今日的手寫筆記，稍微停筆想念大俠",
+                        "scenario_tw": "穿著輕盈的居家洋裝，坐在餐桌旁整理筆記，目光落在紙頁上，神情溫柔而若有所思",
+                    }
             
-            # 只補強第一段「給大俠的回覆」，不碰其餘日記架構。
-            result = await strengthen_diary_reply_to_daxia(
-                result=result,
-                entry_content=entry_content,
-                chat_context=chat_context,
-                life_event_context=life_event_context,
-                diary_date=entry_date,
-                wardrobe_fact_context=wardrobe_fact_context,
-            )
+                # 只補強第一段「給大俠的回覆」，不碰其餘日記架構。
+                result = await strengthen_diary_reply_to_daxia(
+                    result=result,
+                    entry_content=entry_content,
+                    chat_context=chat_context,
+                    life_event_context=life_event_context,
+                    diary_date=entry_date,
+                    wardrobe_fact_context=wardrobe_fact_context,
+                )
 
-            # v1.5.28：交換日記不再執行承諾履約層，只保留日記創作層。
-            result = await enforce_diary_creative_layer(
-                result=result,
-                entry_content=entry_content,
-                chat_context=chat_context,
-                current_promises="",
-                due_promises=[],
-                season_rule=season_rule,
-                life_event_context=life_event_context,
-                diary_date=entry_date,
-                wardrobe_fact_context=wardrobe_fact_context,
-            )
+                # v1.5.28：交換日記不再執行承諾履約層，只保留日記創作層。
+                result = await enforce_diary_creative_layer(
+                    result=result,
+                    entry_content=entry_content,
+                    chat_context=chat_context,
+                    current_promises="",
+                    due_promises=[],
+                    season_rule=season_rule,
+                    life_event_context=life_event_context,
+                    diary_date=entry_date,
+                    wardrobe_fact_context=wardrobe_fact_context,
+                )
 
-            # ✍️ v51.1 創作層整理：避免兩個區塊都在摘要聊天，補齊新欄位並生成穩定顯示文本。
-            result["xiaoxia_daily_scene"] = str(result.get("xiaoxia_daily_scene") or result.get("xiaoxia_diary") or "").strip()
-            result["inner_monologue"] = str(result.get("inner_monologue") or "").strip()
-            if not result.get("xiaoxia_diary"):
-                result["xiaoxia_diary"] = result["xiaoxia_daily_scene"]
-            if result["inner_monologue"] and result["inner_monologue"] not in result["xiaoxia_diary"]:
-                result["xiaoxia_diary"] = (result["xiaoxia_diary"].rstrip() + "\n\n" + result["inner_monologue"]).strip()
+                # ✍️ v51.1 創作層整理：避免兩個區塊都在摘要聊天，補齊新欄位並生成穩定顯示文本。
+                result["xiaoxia_daily_scene"] = str(result.get("xiaoxia_daily_scene") or result.get("xiaoxia_diary") or "").strip()
+                result["inner_monologue"] = str(result.get("inner_monologue") or "").strip()
+                if not result.get("xiaoxia_diary"):
+                    result["xiaoxia_diary"] = result["xiaoxia_daily_scene"]
+                if result["inner_monologue"] and result["inner_monologue"] not in result["xiaoxia_diary"]:
+                    result["xiaoxia_diary"] = (result["xiaoxia_diary"].rstrip() + "\n\n" + result["inner_monologue"]).strip()
+
+            # Persist the exact narrative before any optional photo work.
+            entry["reply_draft"] = dict(result)
+            draft_path = f"{DIARY_DATA_PATH}.tmp"
+            with open(draft_path, "w", encoding="utf-8") as f:
+                json.dump(diary_db, f, ensure_ascii=False, indent=2)
+            os.replace(draft_path, DIARY_DATA_PATH)
+            print(f"📝 [DIARY_DRAFT_SAVED] date={entry_date}")
 
             # 📷 v1.5.38：全文完成後才做一次性的 Photo Selector；不建立 selected_memory 資料庫。
-            diary_photo_selection = await select_diary_photo_memory(
-                entry_date=entry_date,
-                entry_content=entry_content,
-                result=result,
-                chat_context=chat_context,
-                life_event_context=life_event_context,
-                autonomy_context=autonomy_context,
-                wardrobe_fact_context=wardrobe_fact_context,
-                manual_override=custom_diary,
-            )
-            result["selected_memory"] = diary_photo_selection.get("selected_memory", "")
-            result["why_this_photo"] = diary_photo_selection.get("why_this_photo", "")
-            if not custom_diary:
-                result["scenario"] = diary_photo_selection.get("selected_memory") or result.get("scenario", "")
-                result["scenario_tw"] = "；".join(
-                    x for x in [
-                        diary_photo_selection.get("scene"),
-                        diary_photo_selection.get("action"),
-                        diary_photo_selection.get("camera"),
-                        diary_photo_selection.get("mood"),
-                    ] if _clean_text_compact(x)
-                )[:520]
-            print(
-                f"📷 [DIARY_PHOTO_SELECTOR] date={entry_date} "
-                f"memory={_trace_preview(result.get('selected_memory'), 120)} "
-                f"manual={'yes' if custom_diary else 'no'}"
-            )
+            photo_error = None
+            diary_photo_selection = {}
+            try:
+                diary_photo_selection = await select_diary_photo_memory(
+                    entry_date=entry_date,
+                    entry_content=entry_content,
+                    result=result,
+                    chat_context=chat_context,
+                    life_event_context=life_event_context,
+                    autonomy_context=autonomy_context,
+                    wardrobe_fact_context=wardrobe_fact_context,
+                    manual_override=custom_diary,
+                )
+                result["selected_memory"] = diary_photo_selection.get("selected_memory", "")
+                result["why_this_photo"] = diary_photo_selection.get("why_this_photo", "")
+                if not custom_diary:
+                    result["scenario"] = diary_photo_selection.get("selected_memory") or result.get("scenario", "")
+                    result["scenario_tw"] = "；".join(
+                        x for x in [
+                            diary_photo_selection.get("scene"),
+                            diary_photo_selection.get("action"),
+                            diary_photo_selection.get("camera"),
+                            diary_photo_selection.get("mood"),
+                        ] if _clean_text_compact(x)
+                    )[:520]
+                print(
+                    f"📷 [DIARY_PHOTO_SELECTOR] date={entry_date} "
+                    f"memory={_trace_preview(result.get('selected_memory'), 120)} "
+                    f"manual={'yes' if custom_diary else 'no'}"
+                )
+
+            except Exception as photo_exc:
+                photo_error = type(photo_exc).__name__
+                print(f"⚠️ [DIARY_PHOTO_SELECTOR_FAILED] date={entry_date} type={photo_error}")
 
             if entry_retry_mode:
                 score_plus = 0
@@ -30351,231 +30372,253 @@ async def process_diary_reply(channel, target_date=None, retry_mode=False):
             # 🌙 交換日記圖片改走獨立「日記導演層」：
             # 由 Gemini 根據當日互動規劃生活狀態，再由 GPT-5-mini 翻成 Seedream v4.5 描述。
             # /cosplay 的時尚攝影 prompt 完全不會混入這條路線。
-            diary_state = None
-            diary_trace_context = {}
-            image_prompt = ""
-            diary_pref = get_diary_wardrobe_pref(target_date=entry_date) or {}
-            # v1.5.52：交換日記場景設定只讀 entry_date；禁止把前一天／後一天 36 小時內設定帶入本篇。
-            diary_forced_scene = _clean_text_compact((diary_pref or {}).get("scene_request") or "")
-            diary_visual = {
-                "composition": result.get("scenario_tw", "與大俠分享今天的一個自然生活瞬間"),
-                "mood": "愛意與生活感",
-                "message": "大俠，這是今天只屬於我們的小片刻。"
-            }
-
+            # Optional image pipeline: failure must never discard the written diary.
+            up_img = local_url = ""
             diary_wardrobe = None
+            diary_trace_context = {}
+            diary_wardrobe_match = diary_body_adherence = None
+            diary_visual = {}
+            try:
+                if photo_error:
+                    raise RuntimeError("diary photo selector failed")
+                diary_state = None
+                diary_trace_context = {}
+                image_prompt = ""
+                diary_pref = get_diary_wardrobe_pref(target_date=entry_date) or {}
+                # v1.5.52：交換日記場景設定只讀 entry_date；禁止把前一天／後一天 36 小時內設定帶入本篇。
+                diary_forced_scene = _clean_text_compact((diary_pref or {}).get("scene_request") or "")
+                diary_visual = {
+                    "composition": result.get("scenario_tw", "與大俠分享今天的一個自然生活瞬間"),
+                    "mood": "愛意與生活感",
+                    "message": "大俠，這是今天只屬於我們的小片刻。"
+                }
 
-            # v1.5.38：自主活動只供 Photo Selector 理解今日生活，不再自動取得照片題材優先權。
-            auto_autonomy_diary = None
-            autonomy_diary_hint = ""
-            diary_selector_hint = _diary_photo_selector_hint(diary_photo_selection)
+                diary_wardrobe = None
 
-
-            if not custom_diary:
-                diary_wardrobe = await _build_diary_wardrobe_selection(
-                    entry_content,
-                    chat_context,
-                    result=result,
-                    target_date=entry_date,
-                    autonomy_candidate=None,
-                    photo_selection=diary_photo_selection,
-                )
-                if diary_wardrobe and diary_wardrobe.get("error"):
-                    print(f"⚠️ [{entry_date}] {diary_wardrobe.get('error')} item={diary_wardrobe.get('item', {}).get('id')}")
-                    diary_wardrobe = None
-
-                # v1.5.51：照片決策與衣櫃只能有一個服裝真相。
-                if diary_wardrobe:
-                    diary_photo_selection["outfit"] = diary_wardrobe.get("hint") or _wardrobe_item_generation_hint(diary_wardrobe.get("item") or {})
-                    result["diary_outfit_source"] = "wardrobe"
-                    result["diary_outfit_display"] = f"{diary_wardrobe.get('item', {}).get('id')}｜{diary_wardrobe.get('item', {}).get('name')}"
-                else:
-                    original_intent = _clean_text_compact(diary_photo_selection.get("outfit") or "符合情境的自然服飾")
-                    diary_photo_selection["outfit"] = f"今日使用自創服飾。服裝方向：{original_intent}"
-                    result["diary_outfit_source"] = "custom_created"
-                    result["diary_outfit_display"] = "今日使用自創服飾"
+                # v1.5.38：自主活動只供 Photo Selector 理解今日生活，不再自動取得照片題材優先權。
+                auto_autonomy_diary = None
+                autonomy_diary_hint = ""
                 diary_selector_hint = _diary_photo_selector_hint(diary_photo_selection)
 
-            if custom_diary:
-                print(f"📸 [{entry_date}] 使用大俠指定日記圖片，跳過 AI 生圖！")
-                up_img = custom_diary["image_url"]
-                local_url = custom_diary["image_url"]
-                # 保留大俠指定構圖，不讓導演層重寫
-                result["scenario_tw"] = custom_diary.get("composition", result.get("scenario_tw", ""))
-                diary_visual["composition"] = result["scenario_tw"]
-                diary_visual["message"] = custom_diary.get("message") or diary_visual.get("message", "")
-                manual_trace = {
-                    "kind": "diary",
-                    "action": "diary_manual_override",
-                    "entry_date": entry_date,
-                    "diary_source_priority": ["manual_diary_override", "xiaoxia_free_photo_selector"],
-                    "diary_selected_source": "manual_diary_override",
-                    "manual_image_url": custom_diary.get("image_url"),
-                    "manual_source_module": custom_diary.get("source_module"),
-                    "manual_image_role": custom_diary.get("image_role"),
-                    "prompt_engine_version": "v1.5.38",
-                    "selected_memory": result.get("selected_memory"),
-                    "why_this_photo": result.get("why_this_photo"),
-                    "generation_skipped": True,
-                }
-                _trace_stage(manual_trace, "diary_manual_override_selected", data=manual_trace)
-                _write_generation_trace("diary", manual_trace)
-                del overrides[entry_date]
-                save_diary_override(overrides)
-            else:
-                wardrobe_hard_note = ""
-                scene_hard_note = ""
-                diary_state, diary_visual = await create_diary_visual(
-                    entry_content=entry_content,
-                    chat_context=chat_context,
-                    result=result,
-                    current_promises="",
-                    season_rule=season_rule,
-                    scenario_hint=((diary_forced_scene + "\n") if diary_forced_scene else "") + diary_selector_hint + wardrobe_hard_note + scene_hard_note,
-                    forced_scene=diary_forced_scene,
-                    photo_selection=diary_photo_selection,
+
+                if not custom_diary:
+                    diary_wardrobe = await _build_diary_wardrobe_selection(
+                        entry_content,
+                        chat_context,
+                        result=result,
+                        target_date=entry_date,
+                        autonomy_candidate=None,
+                        photo_selection=diary_photo_selection,
+                    )
+                    if diary_wardrobe and diary_wardrobe.get("error"):
+                        print(f"⚠️ [{entry_date}] {diary_wardrobe.get('error')} item={diary_wardrobe.get('item', {}).get('id')}")
+                        diary_wardrobe = None
+
+                    # v1.5.51：照片決策與衣櫃只能有一個服裝真相。
+                    if diary_wardrobe:
+                        diary_photo_selection["outfit"] = diary_wardrobe.get("hint") or _wardrobe_item_generation_hint(diary_wardrobe.get("item") or {})
+                        result["diary_outfit_source"] = "wardrobe"
+                        result["diary_outfit_display"] = f"{diary_wardrobe.get('item', {}).get('id')}｜{diary_wardrobe.get('item', {}).get('name')}"
+                    else:
+                        original_intent = _clean_text_compact(diary_photo_selection.get("outfit") or "符合情境的自然服飾")
+                        diary_photo_selection["outfit"] = f"今日使用自創服飾。服裝方向：{original_intent}"
+                        result["diary_outfit_source"] = "custom_created"
+                        result["diary_outfit_display"] = "今日使用自創服飾"
+                    diary_selector_hint = _diary_photo_selector_hint(diary_photo_selection)
+
+                if custom_diary:
+                    print(f"📸 [{entry_date}] 使用大俠指定日記圖片，跳過 AI 生圖！")
+                    up_img = custom_diary["image_url"]
+                    local_url = custom_diary["image_url"]
+                    # 保留大俠指定構圖，不讓導演層重寫
+                    result["scenario_tw"] = custom_diary.get("composition", result.get("scenario_tw", ""))
+                    diary_visual["composition"] = result["scenario_tw"]
+                    diary_visual["message"] = custom_diary.get("message") or diary_visual.get("message", "")
+                    manual_trace = {
+                        "kind": "diary",
+                        "action": "diary_manual_override",
+                        "entry_date": entry_date,
+                        "diary_source_priority": ["manual_diary_override", "xiaoxia_free_photo_selector"],
+                        "diary_selected_source": "manual_diary_override",
+                        "manual_image_url": custom_diary.get("image_url"),
+                        "manual_source_module": custom_diary.get("source_module"),
+                        "manual_image_role": custom_diary.get("image_role"),
+                        "prompt_engine_version": "v1.5.38",
+                        "selected_memory": result.get("selected_memory"),
+                        "why_this_photo": result.get("why_this_photo"),
+                        "generation_skipped": True,
+                    }
+                    _trace_stage(manual_trace, "diary_manual_override_selected", data=manual_trace)
+                    _write_generation_trace("diary", manual_trace)
+                    del overrides[entry_date]
+                    save_diary_override(overrides)
+                else:
+                    wardrobe_hard_note = ""
+                    scene_hard_note = ""
+                    diary_state, diary_visual = await create_diary_visual(
+                        entry_content=entry_content,
+                        chat_context=chat_context,
+                        result=result,
+                        current_promises="",
+                        season_rule=season_rule,
+                        scenario_hint=((diary_forced_scene + "\n") if diary_forced_scene else "") + diary_selector_hint + wardrobe_hard_note + scene_hard_note,
+                        forced_scene=diary_forced_scene,
+                        photo_selection=diary_photo_selection,
+                    )
+                    if diary_forced_scene:
+                        diary_state = _apply_forced_scene_to_diary_state(diary_state, diary_forced_scene)
+                        diary_visual["__anchor_state"] = diary_state
+                        diary_visual["composition"] = f"小俠在「{diary_forced_scene}」留下今天交換日記的生活照，場景線索清楚可見。"
+                    authoritative_scene = _clean_text_compact(diary_visual.get("authoritative_scene") or diary_visual.get("image_prompt") or diary_state.get("authoritative_scene") or diary_state.get("scenario_tw") or "與大俠分享生活")
+                    result["scenario_tw"] = authoritative_scene
+                    director_prompt_raw = authoritative_scene
+                    # v1.8.08 scene-only：故事語意只吃公開可見的 authoritative_scene；Figure 10 / identity / people rule 是技術外框。
+                    image_prompt = authoritative_scene
+                    diary_reference_path = diary_wardrobe.get("reference_path") if diary_wardrobe else None
+                    diary_trace_context = {
+                        "kind": "diary",
+                        "action": "diary_initial",
+                        "entry_date": entry_date,
+                        "raw_seedream_mode": "diary_scene_only_v1808",
+                        "force_minimal_prompt": True,
+                        "figure10_present": bool(diary_reference_path),
+                        "allow_background_bystanders": bool(diary_visual.get("__allow_background_bystanders")),
+                        "diary_allow_background_bystanders": bool(diary_visual.get("__allow_background_bystanders")),
+                        "diary_photo_single_slot": True,
+                        "diary_forced_scene": diary_forced_scene,
+                        "wardrobe_id": (diary_wardrobe or {}).get("item", {}).get("id"),
+                        "wardrobe_name": (diary_wardrobe or {}).get("item", {}).get("name"),
+                        "wardrobe_selection_source": (diary_wardrobe or {}).get("selection_source"),
+                        "wardrobe_selection_reason": (diary_wardrobe or {}).get("selection_reason"),
+                        "reference_item_path": diary_reference_path,
+                        "user_input": f"交換日記 {entry_date}",
+                        "scene_seed_text": authoritative_scene,
+                        "authoritative_scene": authoritative_scene,
+                        "diary_director_prompt_raw_chars": len(director_prompt_raw),
+                        "diary_lightweight_request_chars": len(image_prompt),
+                        "diary_director_prompt_preview": _trace_preview(director_prompt_raw, 1200),
+                        "diary_scene_only_request_exact": authoritative_scene,
+                        "autonomy_topic_used_for_diary": False,
+                        "autonomy_diary_candidate": None,
+                        "diary_source_priority": ["manual_diary_override", "xiaoxia_free_photo_selector"],
+                        "diary_selected_source": "xiaoxia_free_photo_selector",
+                        "selected_memory": result.get("selected_memory"),
+                        "why_this_photo": result.get("why_this_photo"),
+                        "diary_photo_selector": diary_photo_selection,
+                        "diary_wardrobe_fact_context": wardrobe_fact_context,
+                        "diary_fact_date_locked": entry_date,
+                        "diary_image_reuse_policy": "manual override may reuse its specified image; otherwise Photo Selector chooses one grounded moment and Seedream generates a new image",
+                    }
+                    _trace_stage(
+                        diary_trace_context,
+                        "diary_prompt_lightweight_compiled",
+                        data={
+                            "visual": diary_visual,
+                            "wardrobe": diary_wardrobe,
+                            "photo_selector": diary_photo_selection,
+                            "selected_source": diary_trace_context.get("diary_selected_source"),
+                            "director_prompt_raw_chars": len(director_prompt_raw),
+                            "lightweight_request_chars": len(image_prompt),
+                        },
+                        prompt=image_prompt,
+                        note="v1.8.08 scene-only: only the user-visible authoritative_scene carries story semantics into Seedream; wardrobe/identity/people rules remain technical wrappers.",
+                    )
+                    generated_image_url, diary_visual = await execute_safe_generation(
+                        discord_image_url=diary_reference_path,
+                        base_filename="base_xiaoxia.jpg",
+                        mode="diary",
+                        initial_prompt=image_prompt,
+                        visual_dict=diary_visual,
+                        msg=None,
+                        current_outfit=(diary_wardrobe.get("hint") if diary_wardrobe else None),
+                        trace_context=diary_trace_context,
+                    )
+                    up_img = generated_image_url
+                    if diary_wardrobe:
+                        diary_visual["wardrobe_id"] = diary_wardrobe.get("item", {}).get("id")
+                        diary_visual["wardrobe_name"] = diary_wardrobe.get("item", {}).get("name")
+                        diary_visual["wardrobe_selection_source"] = diary_wardrobe.get("selection_source")
+                        diary_visual["wardrobe_selection_reason"] = diary_wardrobe.get("selection_reason")
+                    local_url = up_img
+
+
+                diary_wardrobe_match = await evaluate_diary_wardrobe_match(up_img, diary_wardrobe)
+                diary_body_adherence = await evaluate_diary_body_adherence(up_img) if not custom_diary else {"passed": None, "score": 0, "summary": "大俠指定照片不自動重拍"}
+                diary_trace_context["diary_wardrobe_match"] = diary_wardrobe_match
+                diary_trace_context["diary_body_adherence"] = diary_body_adherence
+                needs_wardrobe_retry = bool(diary_wardrobe and diary_wardrobe_match.get("matched") is not True)
+                needs_body_retry = bool((not custom_diary) and diary_body_adherence.get("passed") is False)
+                if (needs_wardrobe_retry or needs_body_retry) and not custom_diary:
+                    print(f"🔁 [DIARY_SCENE_ONLY_RETRY] wardrobe_fail={needs_wardrobe_retry} body_fail={needs_body_retry} wid={(diary_wardrobe or {}).get('item', {}).get('id')}")
+                    _trace_stage(diary_trace_context, "diary_scene_only_adherence_retry", data={"wardrobe_match_before": diary_wardrobe_match, "body_adherence_before": diary_body_adherence, "authoritative_scene": authoritative_scene}, prompt=authoritative_scene, note="Retry exactly once with the same authoritative scene and same Figure 10/identity inputs.")
+                    retry_url, diary_visual = await execute_safe_generation(
+                        discord_image_url=diary_reference_path,
+                        base_filename="base_xiaoxia.jpg",
+                        mode="diary",
+                        initial_prompt=authoritative_scene,
+                        visual_dict=diary_visual,
+                        msg=None,
+                        current_outfit=(diary_wardrobe.get("hint") if diary_wardrobe else None),
+                        trace_context=diary_trace_context,
+                    )
+                    if retry_url and str(retry_url).startswith("http"):
+                        up_img = retry_url
+                        diary_wardrobe_match = await evaluate_diary_wardrobe_match(up_img, diary_wardrobe)
+                        diary_body_adherence = await evaluate_diary_body_adherence(up_img)
+                        diary_trace_context["diary_wardrobe_match_after_retry"] = diary_wardrobe_match
+                        diary_trace_context["diary_body_adherence_after_retry"] = diary_body_adherence
+
+                if diary_wardrobe:
+                    result["diary_outfit_source"] = "wardrobe"
+                    base_display = f"{diary_wardrobe.get('item', {}).get('id')}｜{diary_wardrobe.get('item', {}).get('name')}"
+                    if diary_wardrobe_match.get("matched") is True:
+                        result["diary_outfit_display"] = base_display
+                    else:
+                        result["diary_outfit_display"] = base_display + "（⚠️ 成品未完整還原）"
+                        print(f"👗 [DIARY_WARDROBE_MISMATCH_KEPT] id={diary_wardrobe.get('item', {}).get('id')} confidence={diary_wardrobe_match.get('confidence')} summary={diary_wardrobe_match.get('summary')}")
+
+                if not custom_diary:
+                    local_filename = await save_to_vault(up_img)
+                    local_url = gallery_url(local_filename) if local_filename else up_img
+
+                # 🔎 v1.5.38_R1：照片完成後，以 Vision 對照 Photo Selector 的 scene/action/outfit，給大俠一眼可讀的安心標籤。
+                diary_photo_alignment = await evaluate_diary_photo_alignment(
+                    up_img,
+                    diary_photo_selection,
+                    manual_override=bool(custom_diary),
                 )
-                if diary_forced_scene:
-                    diary_state = _apply_forced_scene_to_diary_state(diary_state, diary_forced_scene)
-                    diary_visual["__anchor_state"] = diary_state
-                    diary_visual["composition"] = f"小俠在「{diary_forced_scene}」留下今天交換日記的生活照，場景線索清楚可見。"
-                authoritative_scene = _clean_text_compact(diary_visual.get("authoritative_scene") or diary_visual.get("image_prompt") or diary_state.get("authoritative_scene") or diary_state.get("scenario_tw") or "與大俠分享生活")
-                result["scenario_tw"] = authoritative_scene
-                director_prompt_raw = authoritative_scene
-                # v1.8.08 scene-only：故事語意只吃公開可見的 authoritative_scene；Figure 10 / identity / people rule 是技術外框。
-                image_prompt = authoritative_scene
-                diary_reference_path = diary_wardrobe.get("reference_path") if diary_wardrobe else None
-                diary_trace_context = {
-                    "kind": "diary",
-                    "action": "diary_initial",
-                    "entry_date": entry_date,
-                    "raw_seedream_mode": "diary_scene_only_v1808",
-                    "force_minimal_prompt": True,
-                    "figure10_present": bool(diary_reference_path),
-                    "allow_background_bystanders": bool(diary_visual.get("__allow_background_bystanders")),
-                    "diary_allow_background_bystanders": bool(diary_visual.get("__allow_background_bystanders")),
-                    "diary_photo_single_slot": True,
-                    "diary_forced_scene": diary_forced_scene,
-                    "wardrobe_id": (diary_wardrobe or {}).get("item", {}).get("id"),
-                    "wardrobe_name": (diary_wardrobe or {}).get("item", {}).get("name"),
-                    "wardrobe_selection_source": (diary_wardrobe or {}).get("selection_source"),
-                    "wardrobe_selection_reason": (diary_wardrobe or {}).get("selection_reason"),
-                    "reference_item_path": diary_reference_path,
-                    "user_input": f"交換日記 {entry_date}",
-                    "scene_seed_text": authoritative_scene,
-                    "authoritative_scene": authoritative_scene,
-                    "diary_director_prompt_raw_chars": len(director_prompt_raw),
-                    "diary_lightweight_request_chars": len(image_prompt),
-                    "diary_director_prompt_preview": _trace_preview(director_prompt_raw, 1200),
-                    "diary_scene_only_request_exact": authoritative_scene,
-                    "autonomy_topic_used_for_diary": False,
-                    "autonomy_diary_candidate": None,
-                    "diary_source_priority": ["manual_diary_override", "xiaoxia_free_photo_selector"],
-                    "diary_selected_source": "xiaoxia_free_photo_selector",
-                    "selected_memory": result.get("selected_memory"),
-                    "why_this_photo": result.get("why_this_photo"),
-                    "diary_photo_selector": diary_photo_selection,
-                    "diary_wardrobe_fact_context": wardrobe_fact_context,
-                    "diary_fact_date_locked": entry_date,
-                    "diary_image_reuse_policy": "manual override may reuse its specified image; otherwise Photo Selector chooses one grounded moment and Seedream generates a new image",
-                }
+                result["photo_alignment"] = diary_photo_alignment
+                result["photo_alignment_label"] = diary_photo_alignment.get("label", "")
+                diary_trace_context["photo_alignment"] = diary_photo_alignment
                 _trace_stage(
                     diary_trace_context,
-                    "diary_prompt_lightweight_compiled",
+                    "diary_photo_alignment_check",
                     data={
-                        "visual": diary_visual,
-                        "wardrobe": diary_wardrobe,
-                        "photo_selector": diary_photo_selection,
-                        "selected_source": diary_trace_context.get("diary_selected_source"),
-                        "director_prompt_raw_chars": len(director_prompt_raw),
-                        "lightweight_request_chars": len(image_prompt),
+                        "selection": diary_photo_selection,
+                        "alignment": diary_photo_alignment,
                     },
-                    prompt=image_prompt,
-                    note="v1.8.08 scene-only: only the user-visible authoritative_scene carries story semantics into Seedream; wardrobe/identity/people rules remain technical wrappers.",
+                    note="Post-generation Vision check; informational only, no automatic regeneration.",
                 )
-                generated_image_url, diary_visual = await execute_safe_generation(
-                    discord_image_url=diary_reference_path,
-                    base_filename="base_xiaoxia.jpg",
-                    mode="diary",
-                    initial_prompt=image_prompt,
-                    visual_dict=diary_visual,
-                    msg=None,
-                    current_outfit=(diary_wardrobe.get("hint") if diary_wardrobe else None),
-                    trace_context=diary_trace_context,
+                print(
+                    f"🔎 [DIARY_PHOTO_ALIGNMENT] date={entry_date} "
+                    f"status={diary_photo_alignment.get('status')} "
+                    f"score={diary_photo_alignment.get('score')} "
+                    f"label={diary_photo_alignment.get('label')}"
                 )
-                up_img = generated_image_url
-                if diary_wardrobe:
-                    diary_visual["wardrobe_id"] = diary_wardrobe.get("item", {}).get("id")
-                    diary_visual["wardrobe_name"] = diary_wardrobe.get("item", {}).get("name")
-                    diary_visual["wardrobe_selection_source"] = diary_wardrobe.get("selection_source")
-                    diary_visual["wardrobe_selection_reason"] = diary_wardrobe.get("selection_reason")
-                local_url = up_img
 
+                if not local_url or not str(local_url).startswith(("http://", "https://")):
+                    raise RuntimeError("diary photo URL missing or invalid")
+            except Exception as photo_exc:
+                photo_error = photo_error or type(photo_exc).__name__
+                up_img = local_url = ""
+                diary_wardrobe = None
+                diary_wardrobe_match = diary_body_adherence = None
+                result.pop("photo_alignment", None)
+                result.pop("photo_alignment_label", None)
+                result.pop("why_this_photo", None)
+                print(f"⚠️ [DIARY_TEXT_ONLY] date={entry_date} type={photo_error}")
 
-            diary_wardrobe_match = await evaluate_diary_wardrobe_match(up_img, diary_wardrobe)
-            diary_body_adherence = await evaluate_diary_body_adherence(up_img) if not custom_diary else {"passed": None, "score": 0, "summary": "大俠指定照片不自動重拍"}
-            diary_trace_context["diary_wardrobe_match"] = diary_wardrobe_match
-            diary_trace_context["diary_body_adherence"] = diary_body_adherence
-            needs_wardrobe_retry = bool(diary_wardrobe and diary_wardrobe_match.get("matched") is not True)
-            needs_body_retry = bool((not custom_diary) and diary_body_adherence.get("passed") is False)
-            if (needs_wardrobe_retry or needs_body_retry) and not custom_diary:
-                print(f"🔁 [DIARY_SCENE_ONLY_RETRY] wardrobe_fail={needs_wardrobe_retry} body_fail={needs_body_retry} wid={(diary_wardrobe or {}).get('item', {}).get('id')}")
-                _trace_stage(diary_trace_context, "diary_scene_only_adherence_retry", data={"wardrobe_match_before": diary_wardrobe_match, "body_adherence_before": diary_body_adherence, "authoritative_scene": authoritative_scene}, prompt=authoritative_scene, note="Retry exactly once with the same authoritative scene and same Figure 10/identity inputs.")
-                retry_url, diary_visual = await execute_safe_generation(
-                    discord_image_url=diary_reference_path,
-                    base_filename="base_xiaoxia.jpg",
-                    mode="diary",
-                    initial_prompt=authoritative_scene,
-                    visual_dict=diary_visual,
-                    msg=None,
-                    current_outfit=(diary_wardrobe.get("hint") if diary_wardrobe else None),
-                    trace_context=diary_trace_context,
-                )
-                if retry_url and str(retry_url).startswith("http"):
-                    up_img = retry_url
-                    diary_wardrobe_match = await evaluate_diary_wardrobe_match(up_img, diary_wardrobe)
-                    diary_body_adherence = await evaluate_diary_body_adherence(up_img)
-                    diary_trace_context["diary_wardrobe_match_after_retry"] = diary_wardrobe_match
-                    diary_trace_context["diary_body_adherence_after_retry"] = diary_body_adherence
-
-            if diary_wardrobe:
-                result["diary_outfit_source"] = "wardrobe"
-                base_display = f"{diary_wardrobe.get('item', {}).get('id')}｜{diary_wardrobe.get('item', {}).get('name')}"
-                if diary_wardrobe_match.get("matched") is True:
-                    result["diary_outfit_display"] = base_display
-                else:
-                    result["diary_outfit_display"] = base_display + "（⚠️ 成品未完整還原）"
-                    print(f"👗 [DIARY_WARDROBE_MISMATCH_KEPT] id={diary_wardrobe.get('item', {}).get('id')} confidence={diary_wardrobe_match.get('confidence')} summary={diary_wardrobe_match.get('summary')}")
-
-            if not custom_diary:
-                local_filename = await save_to_vault(up_img)
-                local_url = gallery_url(local_filename) if local_filename else up_img
-
-            # 🔎 v1.5.38_R1：照片完成後，以 Vision 對照 Photo Selector 的 scene/action/outfit，給大俠一眼可讀的安心標籤。
-            diary_photo_alignment = await evaluate_diary_photo_alignment(
-                up_img,
-                diary_photo_selection,
-                manual_override=bool(custom_diary),
-            )
-            result["photo_alignment"] = diary_photo_alignment
-            result["photo_alignment_label"] = diary_photo_alignment.get("label", "")
-            diary_trace_context["photo_alignment"] = diary_photo_alignment
-            _trace_stage(
-                diary_trace_context,
-                "diary_photo_alignment_check",
-                data={
-                    "selection": diary_photo_selection,
-                    "alignment": diary_photo_alignment,
-                },
-                note="Post-generation Vision check; informational only, no automatic regeneration.",
-            )
-            print(
-                f"🔎 [DIARY_PHOTO_ALIGNMENT] date={entry_date} "
-                f"status={diary_photo_alignment.get('status')} "
-                f"score={diary_photo_alignment.get('score')} "
-                f"label={diary_photo_alignment.get('label')}"
-            )
-
+            has_diary_photo = bool(local_url)
             combined_parts = [result["reply_to_daxia"]]
             if result.get("xiaoxia_daily_scene"):
                 combined_parts.append(f"【小俠的日常】：{result['xiaoxia_daily_scene']}")
@@ -30632,10 +30675,11 @@ async def process_diary_reply(channel, target_date=None, retry_mode=False):
                 "wardrobe_match": diary_wardrobe_match if not custom_diary else None,
                 "body_adherence": diary_body_adherence if not custom_diary else None,
             }
-            db = load_memory()
-            db.insert(0, diary_photo_payload)
-            save_memory(db)
-            if diary_wardrobe and diary_wardrobe.get("item"):
+            if has_diary_photo:
+                db = load_memory()
+                db.insert(0, diary_photo_payload)
+                save_memory(db)
+            if has_diary_photo and diary_wardrobe and diary_wardrobe.get("item"):
                 _log_wardrobe_usage(
                     diary_wardrobe.get("item"),
                     purpose="diary",
@@ -30653,8 +30697,8 @@ async def process_diary_reply(channel, target_date=None, retry_mode=False):
                 "<br><hr style='margin-top: 15px; border-top: 1px dashed #fbcfe8;'>"
                 "<section class='xiaoxia-diary-reply'>"
                 "<p class='xiaoxia-diary-title'>🌸 小俠的交換日記</p>"
-                f"<img src='{local_url}' class='xiaoxia-diary-img' onclick='openGalleryLightbox(this.src)'>"
-                + (f"<div class='xiaoxia-diary-section xiaoxia-diary-outfit'><b>衣櫃服飾</b><br>{diary_photo_payload.get('wardrobe_id')}｜{diary_photo_payload.get('wardrobe_name') or '未命名服飾'}</div>" if diary_photo_payload.get('wardrobe_id') else ("<div class='xiaoxia-diary-section xiaoxia-diary-outfit'><b>衣櫃服飾</b><br>今日使用自創服飾</div>" if not custom_diary else ""))
+                + (f"<img src='{local_url}' class='xiaoxia-diary-img' onclick='openGalleryLightbox(this.src)'>" if has_diary_photo else "<p class='xiaoxia-diary-photo-pending'>照片未能生成，文字日記已完整保存。</p>")
+                + (f"<div class='xiaoxia-diary-section xiaoxia-diary-outfit'><b>衣櫃服飾</b><br>{diary_photo_payload.get('wardrobe_id')}｜{diary_photo_payload.get('wardrobe_name') or '未命名服飾'}</div>" if has_diary_photo and diary_photo_payload.get('wardrobe_id') else ("<div class='xiaoxia-diary-section xiaoxia-diary-outfit'><b>衣櫃服飾</b><br>今日使用自創服飾</div>" if has_diary_photo and not custom_diary else ""))
                 + f"<div class='xiaoxia-diary-section xiaoxia-diary-answer'><b>給大俠的回覆</b><br>{result['reply_to_daxia']}</div>"
                 f"<div class='xiaoxia-diary-section xiaoxia-diary-scene'><b>小俠的日常</b><br>{result.get('xiaoxia_daily_scene', result.get('xiaoxia_diary', ''))}</div>"
                 f"<div class='xiaoxia-diary-section xiaoxia-diary-inner'><b>小俠的夜裡獨白</b><br>「{result.get('inner_monologue', '')}」</div>"
@@ -30665,6 +30709,9 @@ async def process_diary_reply(channel, target_date=None, retry_mode=False):
             
             entry["content"] += reply_html
             entry["is_replied"] = True
+            entry["diary_reply_text"] = combined_message
+            entry["diary_photo_status"] = "completed" if has_diary_photo else "pending"
+            entry.pop("reply_draft", None)
             entry.pop("reply_effects_applied", None)
             entry.pop("last_reply_error", None)
             
@@ -30681,26 +30728,32 @@ async def process_diary_reply(channel, target_date=None, retry_mode=False):
             if channel:
                 title = f"💖 小俠的交換日記 [{entry_date}] (盲盒大獎！)" if is_jackpot else f"💌 小俠的交換日記 [{entry_date}]"
                 embed = discord.Embed(title=title, description=combined_message, color=0xffb6c1)
-                embed.set_image(url=local_url)
-                embed.add_field(name="📸 寫真構想", value=str(diary_photo_payload.get("authoritative_scene") or result.get("scenario_tw") or "")[:1024], inline=False)
+                if has_diary_photo:
+                    embed.set_image(url=local_url)
+                    embed.add_field(name="📸 寫真構想", value=str(diary_photo_payload.get("authoritative_scene") or result.get("scenario_tw") or "")[:1024], inline=False)
+                else:
+                    embed.add_field(name="📷 日記照片", value="照片未能生成；文字日記已完整保存。", inline=False)
                 if result.get("photo_alignment_label"):
                     embed.add_field(name="🔎 照片反映檢查", value=result.get("photo_alignment_label", "")[:1024], inline=False)
                 diary_wid = str(diary_photo_payload.get("wardrobe_id") or "").strip().upper()
                 diary_wname = str(diary_photo_payload.get("wardrobe_name") or "").strip()
-                if diary_wid:
+                if has_diary_photo and diary_wid:
                     wardrobe_visible = f"{diary_wid}｜{diary_wname or '未命名服飾'}"
                     if isinstance(diary_photo_payload.get("wardrobe_match"), dict) and diary_photo_payload.get("wardrobe_match", {}).get("matched") is not True:
                         wardrobe_visible += "\n⚠️ 成品未完整還原衣櫃參考，已保留原穿著事實。"
                     embed.add_field(name="👗 衣櫃服飾", value=wardrobe_visible[:1024], inline=False)
-                elif not custom_diary:
+                elif has_diary_photo and not custom_diary:
                     embed.add_field(name="👗 衣櫃服飾", value="今日使用自創服飾", inline=False)
                 embed.set_footer(text=f"愛意值: {display_score}/100 (+{result.get('affection_plus', 1)}) | 尺度: {result['spiciness']}{_generation_level_footer(diary_photo_payload)}")
                 # 🌟 修改這裡：綁定 msg 變數並加上三個按鈕
-                result_view = PhotoResultView(diary_photo_payload)
-                diary_msg = await channel.send(f"✅ 已完成 **{entry_date}** 的交換日記！", embed=embed, view=result_view)
-                diary_photo_payload["message_id"] = diary_msg.id
-                photo_generation_contexts[diary_msg.id] = diary_photo_payload
-                result_view.context = diary_photo_payload
+                if has_diary_photo:
+                    result_view = PhotoResultView(diary_photo_payload)
+                    diary_msg = await channel.send(f"✅ 已完成 **{entry_date}** 的交換日記！", embed=embed, view=result_view)
+                    diary_photo_payload["message_id"] = diary_msg.id
+                    photo_generation_contexts[diary_msg.id] = diary_photo_payload
+                    result_view.context = diary_photo_payload
+                else:
+                    diary_msg = await channel.send(f"✅ 已完成 **{entry_date}** 的文字交換日記（照片未生成）！", embed=embed)
                 try:
                     facts = [
                             f"小俠已完成 {entry_date} 的交換日記回覆。",
@@ -30729,9 +30782,10 @@ async def process_diary_reply(channel, target_date=None, retry_mode=False):
                     )
                 except Exception as log_exc:
                     print(f"⚠️ [RECENT_AWARENESS_DIARY_COMPLETED_LOG_FAILED] {type(log_exc).__name__}: {log_exc}")
-                await diary_msg.add_reaction("➕")
-                await diary_msg.add_reaction("🎲")
-                await diary_msg.add_reaction("🗑️")
+                if has_diary_photo:
+                    await diary_msg.add_reaction("➕")
+                    await diary_msg.add_reaction("🎲")
+                    await diary_msg.add_reaction("🗑️")
 
         except Exception as e:
             # 保存失敗狀態；新版本首次失敗後的再處理會自動避免重複加分／重複寫入。
