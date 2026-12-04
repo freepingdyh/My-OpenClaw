@@ -30612,6 +30612,8 @@ async def process_diary_reply(channel, target_date=None, retry_mode=False):
                 photo_error = photo_error or type(photo_exc).__name__
                 up_img = local_url = ""
                 diary_wardrobe = None
+                diary_visual = {}
+                diary_trace_context = {}
                 diary_wardrobe_match = diary_body_adherence = None
                 result.pop("photo_alignment", None)
                 result.pop("photo_alignment_label", None)
@@ -30813,9 +30815,11 @@ async def process_diary_reply(channel, target_date=None, retry_mode=False):
             if channel: await channel.send(f"⚠️ 處理 **{entry.get('date', '未知日期')}** 時遇到亂流：`{error_msg}`。跳過此篇！\n*(小夏已將崩潰日誌印在 Zeabur 終端機，請學長過目！)*")
             continue
 
-    girlfriend_chat_sessions.clear()
-    daily_chat_logs.clear()
-    save_temp_chat(daily_chat_logs) # 🌟 結算完清空硬碟
+    # Historical manual retry must not erase the current conversation.
+    if not retry_mode:
+        girlfriend_chat_sessions.clear()
+        daily_chat_logs.clear()
+        save_temp_chat(daily_chat_logs) # 🌟 結算完清空硬碟
 
 
 # ==========================================
