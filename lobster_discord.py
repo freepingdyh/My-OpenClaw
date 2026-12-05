@@ -18684,6 +18684,63 @@ Mandatory obedience rules:
     trace_context["cosplay_forbidden_lines"] = forbidden[:10]
     return prompt.strip()
 
+def _ordinary_scene_contract(mode, trace_context):
+    """The published Scene is the sole story input for ordinary diary/cosplay photos."""
+    ctx = trace_context or {}
+    if str(_context_seedream_model_id(trace_context=ctx)) != str(SEEDREAM_V45_MODEL_ID):
+        return ""
+    if ctx.get("v5_background_role_handoff") or ctx.get("cosplay_reference_allure_unlock"):
+        return ""
+    if mode == "diary" and ctx.get("action") == "diary_initial":
+        return str(ctx.get("authoritative_scene") or "").strip()
+    if mode == "cosplay" and ctx.get("action") in {"cosplay_initial", "cosplay_full_reroll"}:
+        return str(ctx.get("cosplay_scene_caption") or "").strip()
+    return ""
+
+
+def _ordinary_scene_payload(scene, *, has_reference=False, cosplay=False, bystanders=False):
+    """Only one scene plus a compact technical reference-role note, never the story."""
+    scene = str(scene or "").strip()
+    if not scene:
+        raise ValueError("SEEDREAM_SCENE_EMPTY")
+    roles = "Use identity references for Xiaoxia's recognizable identity only."
+    if has_reference:
+        roles += (" Last reference: cosplay costume and role appearance only." if cosplay
+                  else " Last reference: clothing and accessories only.")
+    people = ("Xiaoxia is the main subject; only incidental background people."
+              if bystanders else "Only Xiaoxia is visible.")
+    return f"場景：{scene}\n{roles} {people} Natural anatomy; photorealistic."
+
+
+def _ordinary_diary_backup_scene(visual, level):
+    """Independent ordinary lifestyle concept for technical failures, not policy retries."""
+    visual = visual or {}
+    setting = str(visual.get("scene_summary") or "").strip()
+    action = str(visual.get("action_summary") or "").strip()
+    if not setting or not action:
+        raise ValueError("DIARY_BACKUP_SCENE_FIELDS_MISSING")
+    style = {
+        3: "自創一套符合活動及季節的保守日常服裝，款式與配色自然。",
+        4: "自創另一套符合活動的端莊服裝，使用不同配色及不透光材質。",
+        5: "自創一套符合地點、活動及季節的簡約舒適服裝，完整覆蓋身體。",
+    }[level]
+    fields = [setting, action, str(visual.get("mood") or "").strip(),
+              str(visual.get("camera_framing") or "").strip(), style]
+    return "；".join(x for x in fields if x)
+
+
+def _ordinary_scene_technical_error(value):
+    raw = str(value or "").lower()
+    if _is_fal_content_policy_error(raw):
+        return False
+    return any(token in raw for token in (
+        "file_download_error", "failed to download the file", "reference_url_expired",
+        "timeout", "timed out", "connection reset", "connection aborted",
+        "service unavailable", "bad gateway", "gateway timeout", "rate limit",
+        "http 429", "http 502", "http 503", "http 504", "沒有回傳"
+    ))
+
+
 async def _execute_safe_generation_core(discord_image_url, base_filename, mode, initial_prompt, visual_dict, msg=None, current_outfit=None, trace_context=None):
     """自動調度 5 層脫敏機制的生圖引擎；Cosplay/交換日記改用 Seedream v4.5 image-to-image，並保留重試。"""
     seedream_modes = {"cosplay", "diary", "photo_scene", "photo_reference", "travel", "shopping"}
@@ -18724,9 +18781,34 @@ async def _execute_safe_generation_core(discord_image_url, base_filename, mode, 
     if reference_minimal:
         trace_context["reference_minimal"] = True
     last_adherence_reason = ""
-    for level in range(5):
+    ordinary_scene = _ordinary_scene_contract(str(mode or "").lower(), trace_context)
+    ordinary_diary = bool(ordinary_scene and mode == "diary")
+    last_technical_failure = False
+    for level in range(6 if ordinary_diary else 5):
+        attempt_context = trace_context
+        attempt_reference = discord_image_url
+        attempt_outfit = current_outfit
+        backup_scene = ""
+        if ordinary_diary and level >= 3 and last_technical_failure:
+            backup_scene = _ordinary_diary_backup_scene(visual_dict, level)
+            # Build a separate request without the wardrobe reference or wardrobe metadata.
+            attempt_context = {k: trace_context[k] for k in (
+                "kind", "action", "trace_id", "mode", "seedream_model_id_override",
+                "seedream_model_label", "allow_background_bystanders", "diary_allow_background_bystanders",
+                "visual_checklist", "people_policy", "strict_solo_required"
+            ) if k in trace_context}
+            attempt_context["ordinary_scene_exact"] = backup_scene
+            attempt_context["figure10_present"] = False
+            attempt_context["diary_custom_fallback_level"] = f"L{level}"
+            attempt_reference = None
+            attempt_outfit = None
+        elif ordinary_scene:
+            attempt_context["ordinary_scene_exact"] = ordinary_scene
         semantic_locked_photo = bool(trace_context.get("semantic_contract_locked")) and str(mode or "").lower() in {"photo_scene", "photo_reference", "travel", "shopping", "world", "scene"}
-        if semantic_locked_photo:
+        if ordinary_scene:
+            current_prompt = backup_scene or ordinary_scene
+            attempt_context["raw_seedream_mode"] = "ordinary_scene_only_v1"
+        elif semantic_locked_photo:
             current_prompt = semantic_contract
             if level > 0 and last_adherence_reason:
                 current_prompt = (
@@ -18818,17 +18900,33 @@ async def _execute_safe_generation_core(discord_image_url, base_filename, mode, 
             await msg.edit(content=f"📸 {engine_name} 攝影機啟動 (當前防護等級：L{level}，保留場景骨架中)...")
 
         generated_image_url = await generate_world_composite(
-            discord_image_url=discord_image_url,
+            discord_image_url=attempt_reference,
             base_filename=base_filename,
             mode=mode,
             custom_prompt=current_prompt,
-            current_outfit=current_outfit,
-            trace_context=trace_context,
+            current_outfit=attempt_outfit,
+            trace_context=attempt_context,
         )
+        if attempt_context is not trace_context:
+            for key in ("seedream_prompt_exact", "seedream_input_images", "seedream_request_payload",
+                        "ordinary_scene_exact", "prompt_engine_version", "prompt_engine_marker"):
+                if key in attempt_context:
+                    trace_context[key] = attempt_context[key]
 
         if not generated_image_url or not str(generated_image_url).startswith("http"):
             _trace_stage(trace_context, f"generation_result_L{level}", data={"ok": False, "result": str(generated_image_url)[:1500]})
             error_str = str(generated_image_url).lower()
+            if ordinary_scene:
+                if _is_fal_content_policy_error(error_str):
+                    trace_context["error"] = "SEEDREAM_CONTENT_POLICY_REJECTED"
+                    trace_context["final_level"] = f"L{level}"
+                    _write_generation_trace(trace_context.get("kind"), trace_context)
+                    raise RuntimeError("SEEDREAM_CONTENT_POLICY_REJECTED")
+                last_technical_failure = _ordinary_scene_technical_error(error_str)
+                if last_technical_failure:
+                    print(f"⚠️ [ORDINARY_SCENE_TECHNICAL_FAILURE] mode={mode} level=L{level}")
+                    continue
+                raise RuntimeError("SEEDREAM_ORDINARY_SCENE_GENERATION_FAILED")
             if _seedream_error_is_retryable(error_str) or any(token in error_str for token in ("moderation", "sexual", "safety_violations")):
                 if msg:
                     await msg.edit(content=f"⚠️ [L{level}] 遭 {engine_name} 安全/內容檢查攔截！保留場景骨架並啟動 L{level+1} 材質與姿態柔化...")
@@ -18876,7 +18974,7 @@ async def _execute_safe_generation_core(discord_image_url, base_filename, mode, 
                 continue
 
             adherence_scene = _clean_text_compact(
-                trace_context.get("authoritative_scene")
+                backup_scene or trace_context.get("authoritative_scene")
                 or trace_context.get("cosplay_scene_caption")
                 or trace_context.get("scene_seed_text")
                 or semantic_contract
@@ -18929,10 +19027,21 @@ async def _execute_safe_generation_core(discord_image_url, base_filename, mode, 
             visual_dict["trace_id"] = trace_context.get("trace_id")
             visual_dict["final_level"] = trace_context.get("final_level") or f"L{level}"
             visual_dict["generation_level"] = visual_dict.get("final_level")
+        if backup_scene:
+            trace_context["diary_custom_fallback_level"] = f"L{level}"
+            trace_context["diary_fallback_scene"] = backup_scene
+            if isinstance(visual_dict, dict):
+                visual_dict["diary_custom_fallback_level"] = f"L{level}"
+                visual_dict["composition"] = backup_scene
         trace_context["result_url"] = generated_image_url
         trace_context["final_level"] = f"L{level}"
         _write_generation_trace(trace_context.get("kind"), trace_context)
         return generated_image_url, visual_dict
+
+    if ordinary_scene:
+        trace_context["error"] = "SEEDREAM_ORDINARY_SCENE_ATTEMPTS_EXHAUSTED"
+        _write_generation_trace(trace_context.get("kind"), trace_context)
+        raise RuntimeError("SEEDREAM_ORDINARY_SCENE_ATTEMPTS_EXHAUSTED")
 
     if msg:
         await msg.edit(content=f"🚨 警告：連續五級脫敏皆遭攔截，啟動最終【保留場景骨架的絕對安全保底】...")
@@ -20599,7 +20708,17 @@ async def generate_seedream_v45_cosplay(custom_prompt, enable_safety_checker=Non
     else:
         selected_figures = (trace_context or {}).get("seedream_identity_selected_figures") if isinstance(trace_context, dict) else None
         image_urls = await _seedream_upload_reference_images(selected_figure_indexes=selected_figures)
-    if isinstance(trace_context, dict) and trace_context.get("cosplay_scene_only"):
+    if (trace_context or {}).get("ordinary_scene_exact"):
+        final_prompt = _ordinary_scene_payload(
+            trace_context["ordinary_scene_exact"],
+            has_reference=bool((trace_context or {}).get("figure10_present")),
+            cosplay=True,
+            bystanders=bool((trace_context or {}).get("allow_background_bystanders")),
+        )
+        enable_safety_checker = True
+        trace_context["seedream_prompt_exact"] = final_prompt
+        print(f"🧭 [SEEDREAM_SCENE_ONLY] mode=cosplay chars={len(final_prompt)}")
+    elif isinstance(trace_context, dict) and trace_context.get("cosplay_scene_only"):
         final_prompt = str(custom_prompt or "").strip()
     elif str(custom_prompt or "").lstrip().startswith("FIGURE ROLE MAP"):
         final_prompt = str(custom_prompt or "").strip()
@@ -23860,7 +23979,16 @@ async def generate_seedream_v45_photo(custom_prompt, reference_image_path=None, 
     model_id = _context_seedream_model_id(trace_context=trace_context)
     model_label = _seedream_model_label_from_id(model_id)
     trace_kind = str((trace_context or {}).get("kind") or "photo").strip().lower() if isinstance(trace_context, dict) else "photo"
-    if trace_kind == "diary":
+    if (trace_context or {}).get("ordinary_scene_exact"):
+        final_prompt = _ordinary_scene_payload(
+            trace_context["ordinary_scene_exact"],
+            has_reference=bool(reference_image_path),
+            bystanders=bool((trace_context or {}).get("allow_background_bystanders")),
+        )
+        enable_safety_checker = True
+        diary_prompt_stats = {"total_chars": len(final_prompt), "request_chars": len(trace_context["ordinary_scene_exact"])}
+        print(f"🧭 [SEEDREAM_SCENE_ONLY] mode={trace_kind} chars={len(final_prompt)}")
+    elif trace_kind == "diary":
         final_prompt, diary_prompt_stats = _seedream_diary_prompt(
             custom_prompt,
             has_reference=bool(reference_image_path),
@@ -23889,7 +24017,10 @@ async def generate_seedream_v45_photo(custom_prompt, reference_image_path=None, 
         trace_context["seedream_model_id"] = model_id
         trace_context["seedream_model_label"] = model_label
         trace_context["seedream_prompt_exact"] = final_prompt
-        if bool(trace_context.get("semantic_contract_locked")) and trace_kind != "diary":
+        if trace_context.get("ordinary_scene_exact"):
+            trace_context["prompt_engine_version"] = "scene-only-v1"
+            trace_context["prompt_engine_marker"] = "ORDINARY_SCENE_ONLY"
+        elif bool(trace_context.get("semantic_contract_locked")) and trace_kind != "diary":
             trace_context["prompt_engine_version"] = "v1.8.16"
             trace_context["prompt_engine_marker"] = "TITLE_SCENE_SEMANTIC_CONTRACT_V1816"
         else:
@@ -23952,12 +24083,16 @@ async def generate_seedream_v45_photo(custom_prompt, reference_image_path=None, 
     try:
         result = await asyncio.to_thread(_subscribe, image_urls)
     except Exception as exc:
+        if _is_fal_content_policy_error(exc):
+            raise RuntimeError("SEEDREAM_CONTENT_POLICY_REJECTED") from exc
         if _is_fal_file_download_error(exc):
             print(f"⚠️ [SEEDREAM_PHOTO_FILE_DOWNLOAD_ERROR] refresh reference uploads and retry once: {exc}")
             image_urls = await _build_image_urls(force_reference_refresh=True)
             try:
                 result = await asyncio.to_thread(_subscribe, image_urls)
             except Exception as retry_exc:
+                if _is_fal_content_policy_error(retry_exc):
+                    raise RuntimeError("SEEDREAM_CONTENT_POLICY_REJECTED") from retry_exc
                 if _is_fal_file_download_error(retry_exc) and reference_image_path and str(reference_image_path).startswith("http"):
                     raise RuntimeError(
                         "SEEDREAM_PHOTO_REFERENCE_URL_EXPIRED：Seedream 無法下載其中一張輸入圖。"
@@ -29347,7 +29482,7 @@ async def generate_world_composite(discord_image_url=None, base_filename="base_x
         if mode == "cosplay":
             return await generate_seedream_v45_cosplay(custom_prompt, enable_safety_checker=SEEDREAM_ENABLE_SAFETY_CHECKER, trace_context=trace_context)
         if mode == "diary":
-            if discord_image_url:
+            if discord_image_url or (trace_context or {}).get("ordinary_scene_exact"):
                 return await generate_seedream_v45_photo(
                     custom_prompt,
                     reference_image_path=discord_image_url,
@@ -30464,6 +30599,7 @@ async def process_diary_reply(channel, target_date=None, retry_mode=False):
                         scenario_hint=((diary_forced_scene + "\n") if diary_forced_scene else "") + diary_selector_hint + wardrobe_hard_note + scene_hard_note,
                         forced_scene=diary_forced_scene,
                         photo_selection=diary_photo_selection,
+                        wardrobe_item=(diary_wardrobe or {}).get("item"),
                     )
                     if diary_forced_scene:
                         diary_state = _apply_forced_scene_to_diary_state(diary_state, diary_forced_scene)
@@ -30534,6 +30670,10 @@ async def process_diary_reply(channel, target_date=None, retry_mode=False):
                         trace_context=diary_trace_context,
                     )
                     up_img = generated_image_url
+                    if diary_trace_context.get("diary_custom_fallback_level"):
+                        diary_wardrobe = None
+                        result["diary_outfit_source"] = "custom_created"
+                        result["diary_outfit_display"] = "自創保守服裝（未依原衣櫃設定）"
                     if diary_wardrobe:
                         diary_visual["wardrobe_id"] = diary_wardrobe.get("item", {}).get("id")
                         diary_visual["wardrobe_name"] = diary_wardrobe.get("item", {}).get("name")
@@ -30548,7 +30688,7 @@ async def process_diary_reply(channel, target_date=None, retry_mode=False):
                 diary_trace_context["diary_body_adherence"] = diary_body_adherence
                 needs_wardrobe_retry = bool(diary_wardrobe and diary_wardrobe_match.get("matched") is not True)
                 needs_body_retry = bool((not custom_diary) and diary_body_adherence.get("passed") is False)
-                if (needs_wardrobe_retry or needs_body_retry) and not custom_diary:
+                if (needs_wardrobe_retry or needs_body_retry) and not custom_diary and not diary_trace_context.get("diary_custom_fallback_level"):
                     print(f"🔁 [DIARY_SCENE_ONLY_RETRY] wardrobe_fail={needs_wardrobe_retry} body_fail={needs_body_retry} wid={(diary_wardrobe or {}).get('item', {}).get('id')}")
                     _trace_stage(diary_trace_context, "diary_scene_only_adherence_retry", data={"wardrobe_match_before": diary_wardrobe_match, "body_adherence_before": diary_body_adherence, "authoritative_scene": authoritative_scene}, prompt=authoritative_scene, note="Retry exactly once with the same authoritative scene and same Figure 10/identity inputs.")
                     retry_url, diary_visual = await execute_safe_generation(
@@ -30563,6 +30703,10 @@ async def process_diary_reply(channel, target_date=None, retry_mode=False):
                     )
                     if retry_url and str(retry_url).startswith("http"):
                         up_img = retry_url
+                        if diary_trace_context.get("diary_custom_fallback_level"):
+                            diary_wardrobe = None
+                            result["diary_outfit_source"] = "custom_created"
+                            result["diary_outfit_display"] = "自創保守服裝（未依原衣櫃設定）"
                         diary_wardrobe_match = await evaluate_diary_wardrobe_match(up_img, diary_wardrobe)
                         diary_body_adherence = await evaluate_diary_body_adherence(up_img)
                         diary_trace_context["diary_wardrobe_match_after_retry"] = diary_wardrobe_match
@@ -30674,6 +30818,7 @@ async def process_diary_reply(channel, target_date=None, retry_mode=False):
                 "reference_item_url": (diary_wardrobe or {}).get("reference_url") if not custom_diary else None,
                 "outfit_source": result.get("diary_outfit_source") if not custom_diary else "manual_image",
                 "outfit_display": result.get("diary_outfit_display") if not custom_diary else "大俠指定照片",
+                "diary_custom_fallback_level": diary_trace_context.get("diary_custom_fallback_level"),
                 "wardrobe_match": diary_wardrobe_match if not custom_diary else None,
                 "body_adherence": diary_body_adherence if not custom_diary else None,
             }
@@ -30701,6 +30846,7 @@ async def process_diary_reply(channel, target_date=None, retry_mode=False):
                 "<p class='xiaoxia-diary-title'>🌸 小俠的交換日記</p>"
                 + (f"<img src='{local_url}' class='xiaoxia-diary-img' onclick='openGalleryLightbox(this.src)'>" if has_diary_photo else "<p class='xiaoxia-diary-photo-pending'>照片未能生成，文字日記已完整保存。</p>")
                 + (f"<div class='xiaoxia-diary-section xiaoxia-diary-outfit'><b>衣櫃服飾</b><br>{diary_photo_payload.get('wardrobe_id')}｜{diary_photo_payload.get('wardrobe_name') or '未命名服飾'}</div>" if has_diary_photo and diary_photo_payload.get('wardrobe_id') else ("<div class='xiaoxia-diary-section xiaoxia-diary-outfit'><b>衣櫃服飾</b><br>今日使用自創服飾</div>" if has_diary_photo and not custom_diary else ""))
+                + (f"<p>⚠️ 未依原服裝設定；自創保守服裝 {diary_photo_payload.get('diary_custom_fallback_level')}</p>" if diary_photo_payload.get("diary_custom_fallback_level") else "")
                 + f"<div class='xiaoxia-diary-section xiaoxia-diary-answer'><b>給大俠的回覆</b><br>{result['reply_to_daxia']}</div>"
                 f"<div class='xiaoxia-diary-section xiaoxia-diary-scene'><b>小俠的日常</b><br>{result.get('xiaoxia_daily_scene', result.get('xiaoxia_diary', ''))}</div>"
                 f"<div class='xiaoxia-diary-section xiaoxia-diary-inner'><b>小俠的夜裡獨白</b><br>「{result.get('inner_monologue', '')}」</div>"
@@ -30745,7 +30891,7 @@ async def process_diary_reply(channel, target_date=None, retry_mode=False):
                         wardrobe_visible += "\n⚠️ 成品未完整還原衣櫃參考，已保留原穿著事實。"
                     embed.add_field(name="👗 衣櫃服飾", value=wardrobe_visible[:1024], inline=False)
                 elif has_diary_photo and not custom_diary:
-                    embed.add_field(name="👗 衣櫃服飾", value="今日使用自創服飾", inline=False)
+                    embed.add_field(name="👗 服裝來源", value=(result.get("diary_outfit_display") or "今日使用自創服飾")[:1024], inline=False)
                 embed.set_footer(text=f"愛意值: {display_score}/100 (+{result.get('affection_plus', 1)}) | 尺度: {result['spiciness']}{_generation_level_footer(diary_photo_payload)}")
                 # 🌟 修改這裡：綁定 msg 變數並加上三個按鈕
                 if has_diary_photo:
