@@ -18692,9 +18692,27 @@ def _ordinary_scene_contract(mode, trace_context):
     if ctx.get("v5_background_role_handoff") or ctx.get("cosplay_reference_allure_unlock"):
         return ""
     if mode == "diary" and ctx.get("action") == "diary_initial":
-        return str(ctx.get("authoritative_scene") or "").strip()
+        scene = str(ctx.get("authoritative_scene") or "").strip()
+        if not scene:
+            raise ValueError("DIARY_AUTHORITATIVE_SCENE_MISSING")
+        return scene
     if mode == "cosplay" and ctx.get("action") in {"cosplay_initial", "cosplay_full_reroll"}:
-        return str(ctx.get("cosplay_scene_caption") or "").strip()
+        scene = str(ctx.get("cosplay_scene_caption") or "").strip()
+        if not scene:
+            raise ValueError("COSPLAY_AUTHORITATIVE_SCENE_MISSING")
+        return scene
+    # Do not change the role-aware pose, hybrid, repair or other specialized workflows.
+    if mode in {"photo_scene", "photo_reference"} and ctx.get("semantic_contract_locked"):
+        roles = ctx.get("seedream_input_image_roles_override") or []
+        normal_roles = all(isinstance(x, dict) and x.get("role") in {"xiaoxia_identity", "wardrobe_reference"} for x in roles)
+        if (normal_roles and not (ctx.get("seedream_input_images_override") and not roles)
+                and not any(ctx.get(k) for k in ("wardrobe_pose_test", "pose_generation_contract", "pose_critical",
+                                                "background_reference_path", "background_reference_url",
+                                                "seedream_identity_selected_figures"))):
+            scene = str(ctx.get("authoritative_scene") or "").strip()
+            if not scene:
+                raise ValueError("PHOTO_AUTHORITATIVE_SCENE_MISSING")
+            return scene
     return ""
 
 
@@ -18783,6 +18801,8 @@ async def _execute_safe_generation_core(discord_image_url, base_filename, mode, 
     last_adherence_reason = ""
     ordinary_scene = _ordinary_scene_contract(str(mode or "").lower(), trace_context)
     ordinary_diary = bool(ordinary_scene and mode == "diary")
+    trace_context.pop("diary_custom_fallback_level", None)
+    trace_context.pop("diary_fallback_scene", None)
     last_technical_failure = False
     for level in range(6 if ordinary_diary else 5):
         attempt_context = trace_context
@@ -19033,6 +19053,7 @@ async def _execute_safe_generation_core(discord_image_url, base_filename, mode, 
             if isinstance(visual_dict, dict):
                 visual_dict["diary_custom_fallback_level"] = f"L{level}"
                 visual_dict["composition"] = backup_scene
+                visual_dict["authoritative_scene"] = backup_scene
         trace_context["result_url"] = generated_image_url
         trace_context["final_level"] = f"L{level}"
         _write_generation_trace(trace_context.get("kind"), trace_context)
@@ -22375,7 +22396,6 @@ def _is_fal_file_download_error(exc):
     raw = str(exc or "").lower()
     return any(token in raw for token in (
         "file_download_error", "failed to download the file", "check if the url is accessible",
-        "body', 'image_urls", "body\", \"image_urls"
     ))
 
 
@@ -23982,7 +24002,10 @@ async def generate_seedream_v45_photo(custom_prompt, reference_image_path=None, 
     if (trace_context or {}).get("ordinary_scene_exact"):
         final_prompt = _ordinary_scene_payload(
             trace_context["ordinary_scene_exact"],
-            has_reference=bool(reference_image_path),
+            has_reference=bool(reference_image_path or any(
+                isinstance(role, dict) and role.get("role") == "wardrobe_reference"
+                for role in ((trace_context or {}).get("seedream_input_image_roles_override") or [])
+            )),
             bystanders=bool((trace_context or {}).get("allow_background_bystanders")),
         )
         enable_safety_checker = True
