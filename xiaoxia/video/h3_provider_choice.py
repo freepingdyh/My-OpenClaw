@@ -32,11 +32,11 @@ from PIL import Image
 import io
 
 from xiaoxia.media import h3_runpod
-from xiaoxia.video import diagnostics, h3, h3_director_mode, voiceover_mode
+from xiaoxia.video import archive, diagnostics, h3, h3_director_mode, voiceover_mode
 from xiaoxia.video.h3_provider_router import build_solo_continuation_contract
 
 
-VERSION = "1.14.12-h3-provider-choice-v1"
+VERSION = "1.14.12-h3-provider-choice-v2-archive-view"
 
 
 def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
@@ -61,7 +61,12 @@ def _selected_image_attachment(message: Any) -> Dict[str, str]:
         if url.startswith("https://") and (
             content_type.startswith("image/") or Path(name).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
         ):
-            attachments.append({"filename": name, "url": url})
+            attachments.append({
+                "filename": name,
+                "url": url,
+                "source_jump_url": str(getattr(message, "jump_url", "") or ""),
+                "source_message_id": str(getattr(message, "id", "") or ""),
+            })
     return attachments[0] if len(attachments) == 1 else {}
 
 
@@ -300,6 +305,39 @@ async def _generate_runpod(app: Any, context: Dict[str, Any]) -> Dict[str, Any]:
         raise
 
 
+async def _send_runpod_success_with_archive(app: Any, view: Any, channel: Any, result: Dict[str, Any], source: Dict[str, str] | None = None) -> None:
+    """Deliver an existing video through the channel, with the shared archive view."""
+    source = source or {}
+    context = dict(getattr(view, "context", {}) or {})
+    archive_view = archive.H3ArchiveView(
+        app, context, result,
+        str(source.get("source_jump_url") or context.get("source_jump_url") or ""),
+        str(source.get("source_message_id") or context.get("source_message_id") or ""),
+    )
+    lines = ["🎬 **H3影片生成完成**", f"規格：{result.get('duration')} 秒｜{result.get('resolution')}"]
+    if result.get("video_theme"):
+        lines.append(f"🎞️ 主題：{result.get('video_theme')}")
+    if result.get("motion_level"):
+        lines.append(f"🎭 動作：{result.get('motion_level')}")
+    if result.get("voice_script"):
+        lines.append(f"🎙️ H3 原生旁白：{result.get('voice_script')}")
+    if result.get("ambient_audio"):
+        lines.append("🌿 H3 原生場景音")
+    path = str(result.get("local_path") or "")
+    max_bytes = int(voiceover_mode._config().get("send_file_max_mb") or 24) * 1024 * 1024
+    if path and os.path.exists(path) and os.path.getsize(path) <= max_bytes:
+        await channel.send("\n".join(lines), file=discord.File(path, filename=os.path.basename(path)), view=archive_view)
+    else:
+        link = result.get("local_url") or result.get("video_url")
+        if link:
+            lines.append(f"📎 {link}")
+        await channel.send("\n".join(lines), view=archive_view)
+    view.context["last_h3_video_url"] = result.get("local_url") or result.get("video_url")
+    view.context["last_h3_video_model_id"] = result.get("model_id")
+    view.context["last_h3_voice_script"] = result.get("voice_script") or ""
+    print("✅ [H3_RUNPOD_ARCHIVE_VIEW_ATTACHED]")
+
+
 async def _render_selected(app: Any, view: Any, interaction: discord.Interaction, provider: str, selected_attachment: Dict[str, str] | None = None) -> None:
     message_id = getattr(getattr(interaction, "message", None), "id", None)
     job_key = ("h3-provider", message_id or id(view))
@@ -368,7 +406,7 @@ async def _render_selected(app: Any, view: Any, interaction: discord.Interaction
             channel = getattr(interaction, "channel", None)
             if channel is None:
                 raise RuntimeError("H3 RunPod completed but originating Discord channel is unavailable")
-            await diagnostics._send_success_to_channel(view, channel, result)
+            await _send_runpod_success_with_archive(app, view, channel, result, selected_attachment)
         else:
             await diagnostics._send_success_to_interaction(view, interaction, result)
 
@@ -463,6 +501,7 @@ def install_h3_provider_choice(app: Any) -> Dict[str, Any]:
         "auto_contract": "fal.ai -> failure -> RunPod, no confirmation",
         "runpod_default_duration": _env_int("H3_RUNPOD_DURATION", 5, 4, 15),
         "runpod_trace": "/data/memory/h3_trace/latest_runpod.json",
+        "runpod_archive_button": True,
         "scene_inheritance": True,
         "solo_subject_lock": True,
     }
