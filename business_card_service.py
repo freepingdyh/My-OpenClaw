@@ -17,7 +17,7 @@ from google.genai import types
 
 
 TZ_TPE = timezone(timedelta(hours=8))
-MODULE_VERSION = "1.6.0"
+MODULE_VERSION = "1.6.1"
 
 MAIN_HEADERS = ['person_id', 'created_at', 'updated_at', 'uploaded_by', 'discord_message_url', 'card_front_image_url', 'card_back_image_url', 'name_zh', 'name_en', 'primary_organization', 'primary_department', 'primary_job_title', 'affiliations_json', 'country_code', 'mobile', 'mobile_normalized', 'phone', 'phone_normalized', 'phone_extension', 'fax', 'fax_normalized', 'email', 'postal_code', 'address', 'websites', 'line_id', 'tax_id', 'card_language', 'ocr_confidence', 'critical_confidence', 'match_status', 'review_status', 'personal_note', 'raw_extracted_text', 'notes']
 
@@ -87,6 +87,7 @@ class GoogleWorkspaceClient:
         self._token_expiry = 0.0
         self._lock = asyncio.Lock()
         self._formatted_sheet_names = set()
+        self._schema_lock = asyncio.Lock()
 
     async def access_token(self) -> str:
         async with self._lock:
@@ -155,6 +156,54 @@ class GoogleWorkspaceClient:
             row["_sheet_row_number"] = sheet_row_number
             rows.append(row)
         return headers, rows
+
+    async def ensure_history_personal_note(self, sheet_name: str) -> list[str]:
+        """Upgrade only the known legacy history schema, appending one header."""
+        async with self._schema_lock:
+            base = f"https://sheets.googleapis.com/v4/spreadsheets/{self.spreadsheet_id}"
+            quoted = "'" + sheet_name.replace("'", "''") + "'"
+            range_name = quote(quoted + "!A:ZZ", safe="")
+            data = await self._request_json(
+                "GET", f"{base}/values/{range_name}?valueRenderOption=FORMULA"
+            )
+            values = data.get("values", [])
+            headers = [str(x).strip() for x in values[0]] if values else []
+            expected = set(HISTORY_HEADERS)
+            if len(headers) != len(set(headers)) or "" in headers:
+                raise RuntimeError(f"{sheet_name} 欄位重複或空白，請先檢查資料表")
+            if expected <= set(headers):
+                return headers
+            if set(headers) != expected - {"personal_note"}:
+                raise RuntimeError(f"{sheet_name} 欄位版本不符，請先檢查資料表")
+            # Never overwrite data located beyond the current header row.
+            if any(any(v not in ("", None) for v in row[len(headers):]) for row in values[1:]):
+                raise RuntimeError(f"{sheet_name} 有未命名資料欄，停止自動補欄")
+            meta = await self._request_json(
+                "GET", f"{base}?fields=sheets(properties(sheetId,title,gridProperties(columnCount)))"
+            )
+            prop = next((item["properties"] for item in meta.get("sheets", [])
+                         if item["properties"]["title"] == sheet_name), None)
+            if prop is None:
+                raise RuntimeError(f"找不到 Google Sheets 分頁：{sheet_name}")
+            index = len(headers)
+            requests = []
+            count = prop["gridProperties"]["columnCount"]
+            if index >= count:
+                requests.append({"appendDimension": {
+                    "sheetId": prop["sheetId"], "dimension": "COLUMNS",
+                    "length": index - count + 1,
+                }})
+            requests.append({"updateCells": {
+                "start": {"sheetId": prop["sheetId"], "rowIndex": 0, "columnIndex": index},
+                "rows": [{"values": [{"userEnteredValue": {"stringValue": "personal_note"}}]}],
+                "fields": "userEnteredValue",
+            }})
+            await self._request_json("POST", f"{base}:batchUpdate", json={"requests": requests})
+            actual, _ = await self.read_table(sheet_name)
+            if actual != headers + ["personal_note"]:
+                raise RuntimeError(f"{sheet_name} 補欄後驗證失敗")
+            self._formatted_sheet_names.discard(sheet_name)
+            return actual
 
     @staticmethod
     def _sheet_safe_value(header: str, value: Any) -> Any:
@@ -514,7 +563,9 @@ class PossibleMatchView(discord.ui.View):
         self.card = card
         self.image_items = image_items
         self.source_message = source_message
-        self.selected_index = 0
+        self.selected_index = 0 if len(candidates) == 1 else None
+        self._decision_lock = asyncio.Lock()
+        self._decided = False
 
         options = []
         for index, candidate in enumerate(candidates[:20]):
@@ -535,7 +586,8 @@ class PossibleMatchView(discord.ui.View):
             options=options,
         )
         self.match_select.callback = self._select_callback
-        self.add_item(self.match_select)
+        if len(candidates) > 1:
+            self.add_item(self.match_select)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.message_author_id:
@@ -552,42 +604,59 @@ class PossibleMatchView(discord.ui.View):
             ephemeral=True,
         )
 
-    @discord.ui.button(label="更新既有資料", style=discord.ButtonStyle.primary, emoji="♻️")
+    @discord.ui.button(label="取代既有名片", style=discord.ButtonStyle.primary, emoji="♻️")
     async def update_existing(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.defer(thinking=True)
-        candidate = self.candidates[self.selected_index]
-        try:
-            result = await self.service.finalize_update(
-                candidate,
-                self.card,
-                self.image_items,
-                self.source_message,
-                match_status="USER_CONFIRMED_MATCH",
-            )
-            await interaction.followup.send(result)
-            self.stop()
-        except Exception as exc:
-            await interaction.followup.send(f"❌ 更新名片失敗：{exc}")
+        async with self._decision_lock:
+            if self._decided:
+                await interaction.followup.send("此名片已處理，請勿重複操作。", ephemeral=True)
+                return
+            if self.selected_index is None:
+                await interaction.followup.send("請先選擇要取代的既有聯絡人。", ephemeral=True)
+                return
+            try:
+                result = await self.service.finalize_update(
+                    self.candidates[self.selected_index],
+                    self.card,
+                    self.image_items,
+                    self.source_message,
+                    match_status="USER_CONFIRMED_MATCH",
+                )
+                self._decided = True
+                self.stop()
+                await interaction.followup.send(result)
+            except Exception as exc:
+                await interaction.followup.send(f"❌ 更新名片失敗：{exc}")
 
     @discord.ui.button(label="建立新聯絡人", style=discord.ButtonStyle.success, emoji="➕")
     async def create_new(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.defer(thinking=True)
-        try:
-            result = await self.service.finalize_new(
-                self.card,
-                self.image_items,
-                self.source_message,
-                match_status="USER_CONFIRMED_NEW",
-            )
-            await interaction.followup.send(result)
-            self.stop()
-        except Exception as exc:
-            await interaction.followup.send(f"❌ 新增名片失敗：{exc}")
+        async with self._decision_lock:
+            if self._decided:
+                await interaction.followup.send("此名片已處理，請勿重複操作。", ephemeral=True)
+                return
+            try:
+                result = await self.service.finalize_new(
+                    self.card,
+                    self.image_items,
+                    self.source_message,
+                    match_status="USER_CONFIRMED_NEW",
+                )
+                self._decided = True
+                self.stop()
+                await interaction.followup.send(result)
+            except Exception as exc:
+                await interaction.followup.send(f"❌ 新增名片失敗：{exc}")
 
     @discord.ui.button(label="取消", style=discord.ButtonStyle.secondary, emoji="✖️")
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_message("已取消，Google Drive 與 Sheets 都沒有寫入。")
-        self.stop()
+        async with self._decision_lock:
+            if self._decided:
+                await interaction.response.send_message("此名片已處理。", ephemeral=True)
+                return
+            self._decided = True
+            self.stop()
+            await interaction.response.send_message("已取消，不再寫入名片資料。")
 
 
 class BusinessCardService:
@@ -646,6 +715,7 @@ class BusinessCardService:
             self.query_session_minutes = 10
 
         self.query_sessions = {}
+        self._card_update_lock = asyncio.Lock()
 
         self.config_errors = []
         checks = {
@@ -807,8 +877,8 @@ class BusinessCardService:
     @staticmethod
     def _catalog_for_router(rows: list[dict], max_items: int = 80) -> str:
         items, seen = [], set()
-        for row in rows:
-            for field, label in (("name_zh", "姓名"), ("name_en", "英文名"), ("primary_organization", "機構"), ("primary_department", "部門"), ("primary_job_title", "職稱")):
+        for field, label in (("primary_organization", "機構"), ("primary_department", "部門"), ("name_zh", "姓名"), ("name_en", "英文名"), ("primary_job_title", "職稱")):
+            for row in rows:
                 value = str(row.get(field, "") or "").strip()
                 key = (field, value)
                 if value and key not in seen:
@@ -857,12 +927,14 @@ class BusinessCardService:
   "selected_name": "",
   "search_terms": [],
   "filters": {{"name":"","organization":"","department":"","job_title":"","phone":"","email":"","address":"","affiliation":"","personal_note":""}},
+  "wants_all": false,
   "wants_card_image": false,
   "wants_full_detail": false,
   "clarifying_question": ""
 }}
 
 action 可用：detail、list、image、contact、select_result。
+「所有」「全部」「全數」或明確要求列出某機構全體聯絡人，wants_all 設 true，action 為 list（若明確要求圖片則 image），機構用 filters.organization 填資料庫中的正式名稱，不加入未要求的其他篩選。
 使用者也可能依自己的個人備註查詢，例如「找擴散銲接合作對象」；
 此時請將關鍵內容放入 filters.personal_note 或 search_terms。
 selection_index 使用 1 開始。若上一輪已有候選，而本輪只輸入數字或序號，必須判定 business_card_select。
@@ -880,6 +952,7 @@ selection_index 使用 1 開始。若上一輪已有候選，而本輪只輸入�
         result.setdefault("selected_name", "")
         result.setdefault("search_terms", [])
         result.setdefault("filters", {})
+        result.setdefault("wants_all", False)
         result.setdefault("wants_card_image", False)
         result.setdefault("wants_full_detail", False)
         result.setdefault("clarifying_question", "")
@@ -923,6 +996,9 @@ selection_index 使用 1 開始。若上一輪已有候選，而本輪只輸入�
                 continue
             fields = searchable_fields.get(filter_name, searchable_fields["general"])
             values = [self._query_text(row.get(field, "")) for field in fields]
+            if filter_name == "organization" and term in {"金屬中心", "金屬工業研究發展中心", "財團法人金屬工業研究發展中心", "mirdc"}:
+                term = "金屬工業研究發展中心"
+                values = [term if value in {"金屬中心", "mirdc"} else value for value in values]
             if any(term == value for value in values if value):
                 score += 100
                 matched_terms += 1
@@ -973,7 +1049,28 @@ selection_index 使用 1 開始。若上一輪已有候選，而本輪只輸入�
                 str(item[1].get("name_zh") or item[1].get("name_en") or ""),
             )
         )
-        return [row for _, row in scored[: self.query_max_results]]
+        return [row for _, row in scored]
+
+    @staticmethod
+    def _query_chunks(text: str, max_chars: int = 1800) -> list[str]:
+        """Preserve list order and keep each Discord message below its limit."""
+        chunks, current = [], ""
+        for line in text.split("\n"):
+            if len(line) > max_chars:
+                if current:
+                    chunks.append(current)
+                    current = ""
+                chunks.extend(line[i:i + max_chars] for i in range(0, len(line), max_chars))
+                continue
+            candidate = current + "\n" + line if current else line
+            if len(candidate) > max_chars:
+                chunks.append(current)
+                current = line
+            else:
+                current = candidate
+        if current:
+            chunks.append(current)
+        return chunks
 
     @staticmethod
     def _dialable_number(value: Any) -> str:
@@ -1087,13 +1184,16 @@ selection_index 使用 1 開始。若上一輪已有候選，而本輪只輸入�
         wants_full = bool(query.get("wants_full_detail"))
         wants_image = bool(query.get("wants_card_image")) or query_type == "image"
 
-        if len(rows) == 1:
+        total = int(query.get("total_matches", len(rows)))
+        if len(rows) == 1 and total == 1:
             return "📇 **找到 1 位聯絡人**\n\n" + self._contact_summary(
                 rows[0],
                 include_links=True,
             )
 
-        lines = [f"📇 **找到 {len(rows)} 位符合的聯絡人**"]
+        lines = [f"📇 **找到 {total} 位符合的聯絡人**"]
+        if len(rows) < total:
+            lines.append(f"目前顯示前 {len(rows)} 位；可要求列出全部。")
         for index, row in enumerate(rows, start=1):
             name = row.get("name_zh") or row.get("name_en") or "未命名"
             company = row.get("primary_organization") or "機構未填"
@@ -1127,7 +1227,15 @@ selection_index 使用 1 開始。若上一輪已有候選，而本輪只輸入�
             headers, rows = await self.google.read_table(self.main_sheet)
             self._validate_headers(headers, MAIN_HEADERS, self.main_sheet)
             session = self._get_query_session(message)
-            route = await self._classify_text_query(user_text, rows, session)
+            numeric = re.fullmatch(r"(?:顯示|查看|選擇)?\s*(?:第\s*)?(\d+)\s*(?:位|筆|個)?\s*(?:的)?\s*(?:完整)?\s*(?:資料|名片)?[。！!]?", user_text)
+            if session and numeric:
+                route = {"intent": "business_card_select", "selection_index": int(numeric.group(1))}
+            elif re.fullmatch(r"(?:幫我|請|替我)?(?:叫出|列出|查詢|顯示|找出|找)?(?:所有|全部|全數)(?:的)?(?:金屬中心|金屬工業研究發展中心)(?:的)?(?:名片|聯絡人)[。！!]?", user_text.replace(" ", "")):
+                # Deterministic fast path for this common organization-list request.
+                route = {"intent": "business_card_search", "action": "list",
+                         "wants_all": True, "filters": {"organization": "金屬工業研究發展中心"}}
+            else:
+                route = await self._classify_text_query(user_text, rows, session)
             intent = route.get("intent")
             if intent == "general_architect_chat":
                 return False
@@ -1159,6 +1267,15 @@ selection_index 使用 1 開始。若上一輪已有候選，而本輪只輸入�
                 return True
             query = dict(route)
             query["query_type"] = route.get("action", "detail")
+            # Use explicit language as well as the router's all-results intent.
+            wants_all = route.get("wants_all") is True or bool(re.search(r"所有|全部|全數|完整清單", user_text))
+            filters = dict(query.get("filters") or {})
+            # Known abbreviation from existing router contract; keep other LLM aliases.
+            if self._query_text(filters.get("organization")) == "金屬中心":
+                filters["organization"] = "金屬工業研究發展中心"
+            if filters.get("organization") and wants_all:
+                query["query_type"] = "image" if query["query_type"] == "image" else "list"
+            query["filters"] = filters
             results = self._search_rows(rows, query)
             if not results:
                 terms = "、".join(str(x) for x in query.get("search_terms") or [])
@@ -1166,8 +1283,11 @@ selection_index 使用 1 開始。若上一輪已有候選，而本輪只輸入�
                 filters_text = "、".join(str(v) for v in filters.values() if str(v or "").strip())
                 await message.channel.send(f"🔎 找不到符合「{terms or filters_text or user_text}」的名片資料。")
                 return True
-            self._save_query_session(message,results,user_text)
-            await message.channel.send(self._format_query_results(results,query))
+            query["total_matches"] = len(results)
+            visible = results if wants_all else results[:self.query_max_results]
+            self._save_query_session(message, visible, user_text)
+            for chunk in self._query_chunks(self._format_query_results(visible, query)):
+                await message.channel.send(chunk)
             return True
         except Exception as exc:
             await message.channel.send(f"❌ 名片查詢失敗：{exc}")
@@ -1291,27 +1411,16 @@ selection_index 使用 1 開始。若上一輪已有候選，而本輪只輸入�
 
             headers, rows = await self.google.read_table(self.main_sheet)
             self._validate_headers(headers, MAIN_HEADERS, self.main_sheet)
-            await self.google.ensure_compact_layout(self.main_sheet, headers)
 
             exact, possible = self._find_matches(card, rows)
-            if exact:
-                result = await self.finalize_update(
-                    exact,
-                    card,
-                    image_items,
-                    message,
-                    match_status="AUTO_MATCHED",
-                )
-                await progress.edit(content=result)
-                return True
-
-            if possible:
+            if exact or possible:
+                candidates = ([exact] if exact else []) + possible
                 await progress.edit(
-                    content=self._possible_match_text(card, possible),
+                    content=self._possible_match_text(card, candidates, exact_match=bool(exact)),
                     view=PossibleMatchView(
                         self,
                         message.author.id,
-                        possible,
+                        candidates,
                         card,
                         image_items,
                         message,
@@ -2025,14 +2134,25 @@ selection_index 使用 1 開始。若上一輪已有候選，而本輪只輸入�
         source_message: discord.Message,
         match_status: str,
     ) -> str:
-        main_headers, _ = await self.google.read_table(self.main_sheet)
-        history_headers, _ = await self.google.read_table(self.history_sheet)
+        async with self._card_update_lock:
+            return await self._finalize_confirmed_update(existing, card, image_items, source_message, match_status)
+
+    async def _finalize_confirmed_update(
+        self, existing: dict, card: dict, image_items: list[dict],
+        source_message: discord.Message, match_status: str,
+    ) -> str:
+        main_headers, current_rows = await self.google.read_table(self.main_sheet)
         self._validate_headers(main_headers, MAIN_HEADERS, self.main_sheet)
-        self._validate_headers(
-            history_headers,
-            HISTORY_HEADERS,
-            self.history_sheet,
-        )
+        # Re-read the chosen person by ID, not a stale spreadsheet row index.
+        person_id = existing.get("person_id")
+        current = [row for row in current_rows if person_id and row.get("person_id") == person_id]
+        if len(current) != 1:
+            raise RuntimeError("原聯絡人已不存在或編號重複，請重新上傳名片")
+        if current[0].get("updated_at") != existing.get("updated_at"):
+            raise RuntimeError("原聯絡人已變更，請重新上傳名片確認")
+        existing = current[0]
+        history_headers = await self.google.ensure_history_personal_note(self.history_sheet)
+        self._validate_headers(history_headers, HISTORY_HEADERS, self.history_sheet)
         await self.google.ensure_compact_layout(self.main_sheet, main_headers)
         await self.google.ensure_compact_layout(self.history_sheet, history_headers)
 
@@ -2116,9 +2236,15 @@ selection_index 使用 1 開始。若上一輪已有候選，而本輪只輸入�
         )
 
     @staticmethod
-    def _possible_match_text(card: dict, candidates: list[dict]) -> str:
+    def _possible_match_text(card: dict, candidates: list[dict], exact_match: bool = False) -> str:
+        name = candidates[0].get("name_zh") or candidates[0].get("name_en") or "此聯絡人"
+        if exact_match and len(candidates) == 1:
+            heading = f"📇 **{name}的名片已輸入過，是否取代既有名片？**"
+        else:
+            heading = "⚠️ **找到可能已輸入過的名片，是否取代既有名片？**"
         lines = [
-            "⚠️ **找到可能相同的聯絡人，尚未寫入 Drive 或 Sheets。**",
+            heading,
+            "尚未寫入新名片；取代時會保留舊名片的歷史紀錄。",
             "",
             "新名片：",
             f"{card.get('name_zh') or card.get('name_en') or '未辨識姓名'}｜"
@@ -2134,7 +2260,10 @@ selection_index 使用 1 開始。若上一輪已有候選，而本輪只輸入�
                 f"{row.get('primary_job_title') or '職稱未填'}"
             )
         lines.append("")
-        lines.append("請先在選單選擇既有聯絡人，再決定更新或建立新資料。")
+        if len(candidates) == 1:
+            lines.append("請選擇「取代既有名片」、「建立新聯絡人」或「取消」。")
+        else:
+            lines.append("請先在選單選擇既有聯絡人，再決定取代或建立新資料。")
         return "\n".join(lines)
 
 
