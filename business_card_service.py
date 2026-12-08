@@ -996,6 +996,9 @@ selection_index 使用 1 開始。若上一輪已有候選，而本輪只輸入�
                 continue
             fields = searchable_fields.get(filter_name, searchable_fields["general"])
             values = [self._query_text(row.get(field, "")) for field in fields]
+            if filter_name == "organization" and term in {"金屬中心", "金屬工業研究發展中心", "財團法人金屬工業研究發展中心", "mirdc"}:
+                term = "金屬工業研究發展中心"
+                values = [term if value in {"金屬中心", "mirdc"} else value for value in values]
             if any(term == value for value in values if value):
                 score += 100
                 matched_terms += 1
@@ -1227,6 +1230,10 @@ selection_index 使用 1 開始。若上一輪已有候選，而本輪只輸入�
             numeric = re.fullmatch(r"(?:顯示|查看|選擇)?\s*(?:第\s*)?(\d+)\s*(?:位|筆|個)?\s*(?:的)?\s*(?:完整)?\s*(?:資料|名片)?[。！!]?", user_text)
             if session and numeric:
                 route = {"intent": "business_card_select", "selection_index": int(numeric.group(1))}
+            elif re.fullmatch(r"(?:幫我|請|替我)?(?:叫出|列出|查詢|顯示|找出|找)?(?:所有|全部|全數)(?:的)?(?:金屬中心|金屬工業研究發展中心)(?:的)?(?:名片|聯絡人)[。！!]?", user_text.replace(" ", "")):
+                # Deterministic fast path for this common organization-list request.
+                route = {"intent": "business_card_search", "action": "list",
+                         "wants_all": True, "filters": {"organization": "金屬工業研究發展中心"}}
             else:
                 route = await self._classify_text_query(user_text, rows, session)
             intent = route.get("intent")
@@ -1264,9 +1271,8 @@ selection_index 使用 1 開始。若上一輪已有候選，而本輪只輸入�
             wants_all = route.get("wants_all") is True or bool(re.search(r"所有|全部|全數|完整清單", user_text))
             filters = dict(query.get("filters") or {})
             # Known abbreviation from existing router contract; keep other LLM aliases.
-            if self._query_text("金屬中心") in self._query_text(user_text):
-                if wants_all or self._query_text(filters.get("organization")) == "金屬中心":
-                    filters["organization"] = "金屬工業研究發展中心"
+            if self._query_text(filters.get("organization")) == "金屬中心":
+                filters["organization"] = "金屬工業研究發展中心"
             if filters.get("organization") and wants_all:
                 query["query_type"] = "image" if query["query_type"] == "image" else "list"
             query["filters"] = filters
@@ -1405,7 +1411,6 @@ selection_index 使用 1 開始。若上一輪已有候選，而本輪只輸入�
 
             headers, rows = await self.google.read_table(self.main_sheet)
             self._validate_headers(headers, MAIN_HEADERS, self.main_sheet)
-            await self.google.ensure_compact_layout(self.main_sheet, headers)
 
             exact, possible = self._find_matches(card, rows)
             if exact or possible:
