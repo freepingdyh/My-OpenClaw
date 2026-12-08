@@ -2239,7 +2239,7 @@ selection_index 使用 1 開始。若上一輪已有候選，而本輪只輸入�
     def _possible_match_text(card: dict, candidates: list[dict], exact_match: bool = False) -> str:
         name = candidates[0].get("name_zh") or candidates[0].get("name_en") or "此聯絡人"
         if exact_match and len(candidates) == 1:
-            heading = f"📇 **{name} 的名片已輸入過，是否取代既有名片？**"
+            heading = f"📇 **{name}的名片已輸入過，是否取代既有名片？**"
         else:
             heading = "⚠️ **找到可能已輸入過的名片，是否取代既有名片？**"
         lines = [
