@@ -18,7 +18,8 @@ RUN rm -rf /comfyui && \
     rm -rf /comfyui/.git
 
 COPY xiaoxia/serverless/prepare_qwen21_models.py /xiaoxia/prepare_qwen21_models.py
-COPY xiaoxia/serverless/fetch_qwen21_assets.py /xiaoxia/fetch_qwen21_assets.py
+COPY xiaoxia/serverless/qwen21_guard.py /qwen21_guard.py
+RUN python /qwen21_guard.py /handler.py
 COPY xiaoxia/serverless/start_qwen21_worker.sh /xiaoxia/start_qwen21_worker.sh
 
 RUN chmod +x /xiaoxia/start_qwen21_worker.sh
